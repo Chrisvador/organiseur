@@ -621,11 +621,23 @@ function aAcheter() {
   for (const a of AC.filter(x => !x.fait)) { const l = LI.find(y => y.id === a.liste_id); if (l && l.archive) continue;
     out.push({ src: 'org', id: a.id, nom: a.nom, q: qte(a.quantite, a.unite), g: a.boutique_id || (l && l.boutique_id) || null, info: [a.liste_id && '📋 ' + listeNom(a.liste_id), a.note, a.prix != null && eur(a.prix)], raw: a }); }
   for (const c of RC.filter(x => !x.coche)) out.push({ src: 'recettes', id: c.id, nom: c.nom, q: qte(c.quantite, c.unite), g: c.magasin_id || null, info: [c.note], raw: c });
-  for (const c of CVA.filter(x => !x.fait)) { const v = CVV.find(y => y.id === c.vin_id); out.push({ src: 'cave', id: c.id, nom: c.libelle, q: c.quantite > 1 ? c.quantite + ' btl' : '1 btl', g: c.caviste_id ? 'cv:' + c.caviste_id : (v && v.caviste_id ? 'cv:' + v.caviste_id : 'cave'), info: [c.note], raw: c }); }
-  for (const p of chatsAlerte()) { const j = Math.floor(stockEst(p) / Number(p.conso_jour)); out.push({ src: 'chats', id: p.id, nom: p.nom, q: '', g: 'chats', info: [j <= 0 ? 'rupture estimée' : `reste ~${j} j`, p.fournisseur], raw: p }); }
+  for (const c of CVA.filter(x => !x.fait)) { const v = CVV.find(y => y.id === c.vin_id); const m = magCave(c); out.push({ src: 'cave', id: c.id, nom: c.libelle, q: c.quantite > 1 ? c.quantite + ' btl' : '1 btl', g: m ? m.id : 'cave', info: [v && v.domaine && !norm(c.libelle).includes(norm(v.domaine)) ? v.domaine : null, c.note], raw: c }); }
+  for (const p of chatsAlerte()) { const j = Math.floor(stockEst(p) / Number(p.conso_jour)), m = magFournisseur(p.fournisseur); out.push({ src: 'chats', id: p.id, nom: p.nom, q: '', g: m ? m.id : 'chats', info: [j <= 0 ? 'rupture estimée' : `reste ~${j} j`, !m && p.fournisseur], raw: p }); }
   return out;
 }
-const gNom = g => g === null ? 'Sans boutique' : g === 'cave' ? '🍷 Cave (sans caviste)' : g === 'chats' ? '🐈 Stocks des chats' : g.startsWith('cv:') ? '🍷 ' + (cavNom(g.slice(3)) || 'Caviste') : magNom(g) || 'Boutique supprimée';
+const gNom = g => g === null ? 'Sans boutique' : g === 'cave' ? '🍷 Cave · sans caviste' : g === 'chats' ? '🐈 Chats · sans boutique' : (magIcone(MAG.find(m => m.id === g)) + ' ' + (magNom(g) || 'Boutique supprimée')).trim();
+const magIcone = m => !m ? '' : m.caviste_id ? '🍷' : /animal/i.test(m.categorie || '') ? '🐈' : '';
+const magCaviste = cid => cid ? MAG.find(m => m.caviste_id === cid) : null;
+const magFournisseur = f => f ? MAG.find(m => norm(m.nom) === norm(f)) : null;
+// boutique d'un vin à racheter : celle du caviste de la ligne, sinon celle du caviste habituel du vin
+const magCave = c => { const v = CVV.find(y => y.id === c.vin_id); return magCaviste(c.caviste_id) || magCaviste(v && v.caviste_id) || null; };
+// caviste correspondant à une boutique (créé dans la cave si besoin : la boutique devient caviste)
+async function cavisteDe(magId) {
+  if (!magId) return null; const m = MAG.find(x => x.id === magId); if (!m) return null;
+  if (m.caviste_id) return m.caviste_id;
+  const c = await ins('cave_cavistes', { nom: m.nom }); CVS = [...CVS, c];
+  MAG = MAG.map(x => x.id === m.id ? { ...x, caviste_id: c.id } : x); return c.id;
+}
 
 function renderAchats(el) {
   const nb = aAcheter().length;
@@ -645,7 +657,7 @@ function ligneAchat(x, { avecSrc = true } = {}) {
 function renderAcheter(el) {
   const all = aAcheter(), items = all.filter(x => srcF === 'tous' || x.src === srcF);
   const cnt = k => all.filter(x => k === 'tous' || x.src === k).length;
-  const ordreG = [...MAG.map(m => m.id), ...CVS.map(c => 'cv:' + c.id), 'cave', 'chats', null];
+  const ordreG = [...MAG.map(m => m.id), 'cave', 'chats', null];
   let corps = '';
   for (const g of [...new Set(items.map(x => x.g))].sort((a, b) => ordreG.indexOf(a) - ordreG.indexOf(b))) {
     const its = items.filter(x => x.g === g).sort((a, b) => a.nom.localeCompare(b.nom, 'fr'));
@@ -659,8 +671,7 @@ function renderAcheter(el) {
     ${corps || `<div class="empty">${all.length ? 'Rien pour ce filtre.' : '<p>Rien à acheter pour l\'instant.</p><p>Cette liste regroupe tes achats, la liste de courses des recettes, les vins à racheter de la cave et les produits des chats bientôt épuisés.</p>'}</div>`}
     ${items.length ? `<div class="foot" style="margin-top:18px"><button class="btn" id="acShare">${I_SHARE}Partager la liste</button></div>` : ''}`;
   el.querySelectorAll('[data-sf]').forEach(b => b.onclick = () => { srcF = b.dataset.sf; render(); });
-  $('acDest').onchange = () => { lss('og-dest', $('acDest').value); $('acMag').hidden = $('acDest').value === 'cave'; };
-  $('acMag').hidden = $('acDest').value === 'cave';
+  $('acDest').onchange = () => { lss('og-dest', $('acDest').value); };
   $('acAdd').onsubmit = async e => { e.preventDefault(); const t = val('acTxt'); if (!t) return; try { await ajouterAchat(t, $('acDest').value, $('acMag').value || null); render(); $('acTxt') && $('acTxt').focus(); } catch (err) { fail(err); } };
   bindAchats(el, all);
   if ($('acShare')) $('acShare').onclick = () => partagerTexte('À acheter', [...new Set(items.map(x => x.g))]
@@ -675,7 +686,7 @@ function parseArticle(t) {
 async function ajouterAchat(t, dest, mag, extra = {}) {
   const a = parseArticle(t);
   if (dest === 'recettes') { RC = [...RC, await ins('rec_courses', { nom: a.nom, quantite: a.quantite, unite: a.unite, magasin_id: mag })]; toast('Ajouté à la liste de courses des recettes'); }
-  else if (dest === 'cave') { CVA = [await ins('cave_achats', { libelle: a.nom, quantite: Math.max(1, Math.round(a.quantite || 1)) }), ...CVA]; toast('Ajouté aux vins à racheter de la cave'); }
+  else if (dest === 'cave') { CVA = [await ins('cave_achats', { libelle: a.nom, quantite: Math.max(1, Math.round(a.quantite || 1)), caviste_id: await cavisteDe(mag) }), ...CVA]; toast('Ajouté aux vins à racheter de la cave'); }
   else AC = [...AC, await ins('org_achats', { nom: a.nom, quantite: a.quantite, unite: a.unite, boutique_id: mag, ...extra })];
   saveCache();
 }
@@ -718,7 +729,7 @@ function recevoirVin(x, retour) {
         CVV = rep(CVV, { ...v, quantite: r.quantite, caviste_id: r.caviste_id }); void m;
       }
       CVA = rep(CVA, await upd('cave_achats', a.id, { fait: true, fait_le: today() }));
-      AC = [...AC, await ins('org_achats', { nom: a.libelle, quantite: n || a.quantite, unite: 'btl', prix: nval('r_px'), fait: true, fait_le: today(), origine: 'cave', origine_id: a.id, note: a.caviste_id ? cavNom(a.caviste_id) : null })];
+      AC = [...AC, await ins('org_achats', { nom: a.libelle, quantite: n || a.quantite, unite: 'btl', prix: nval('r_px'), fait: true, fait_le: today(), origine: 'cave', origine_id: a.id, boutique_id: (magCave(a) || {}).id || null })];
       saveCache(); toast(n ? `${n} bouteille${n > 1 ? 's' : ''} remise${n > 1 ? 's' : ''} en cave` : 'Achat marqué comme reçu');
       if (retour) retour(); else closeSheet();
     } catch (err) { fail(err); }
@@ -727,16 +738,21 @@ function recevoirVin(x, retour) {
 function achatChat(x, retour) {
   const p = x.raw, u = UNI[p.unite] || p.unite || '';
   openSheet('Achat · ' + p.nom, `<form class="f" id="fc">
+    ${fld('Boutique', `<select id="c_b">${opts(MAG.map(m => [m.id, m.nom]), (magFournisseur(p.fournisseur) || {}).id || '', '—')}</select>`, 'Enregistrée comme « où l\'acheter » dans Mes chats.')}
     <div class="row2">${fld(`Quantité achetée (${u})`, inpNum('c_q', null))}${fld('Prix total (€)', inpNum('c_px', null, 'Facultatif'))}</div>
     <p class="status">Stock estimé avant achat : ${fmtNum(stockEst(p))} ${esc(u)}. Le stock de Mes chats est mis à jour.</p><p class="err" id="c_err"></p>
     <div class="foot"><a class="btn" href="${APPS.chats}" target="_blank" rel="noopener">Ouvrir Mes chats</a><span class="spacer"></span><button class="btn pri" type="submit">Ajouter au stock</button></div></form>`, { back: retour || null });
+  $('c_b').onchange = async () => {
+    const m = MAG.find(x => x.id === $('c_b').value);
+    try { PD = rep(PD, await upd('chat_produits', p.id, { fournisseur: m ? m.nom : null })); saveCache(); toast(m ? `${p.nom} → ${m.nom}` : 'Boutique retirée'); } catch (err) { fail(err); }
+  };
   $('fc').onsubmit = async e => {
     e.preventDefault(); const q = nval('c_q'), px = nval('c_px');
     if (!q || q <= 0) { $('c_err').textContent = 'Indique la quantité achetée.'; return; }
     try {
       await ins('chat_mouvements', { produit_id: p.id, type: 'achat', quantite: q, prix_eur: px, date: today() });
       PD = rep(PD, await upd('chat_produits', p.id, { stock_ref: +(stockEst(p) + q).toFixed(2), date_ref: today(), derniere_notif: null }));
-      AC = [...AC, await ins('org_achats', { nom: p.nom, quantite: q, unite: p.unite === 'kg' ? 'kg' : u, prix: px, fait: true, fait_le: today(), origine: 'chats', origine_id: p.id, note: p.fournisseur })];
+      AC = [...AC, await ins('org_achats', { nom: p.nom, quantite: q, unite: p.unite === 'kg' ? 'kg' : u, prix: px, fait: true, fait_le: today(), origine: 'chats', origine_id: p.id, boutique_id: (magFournisseur(p.fournisseur) || {}).id || null })];
       saveCache(); toast('Stock des chats mis à jour'); if (retour) retour(); else closeSheet();
     } catch (err) { $('c_err').textContent = err.message; }
   };
@@ -767,10 +783,10 @@ function editerAchat(x, retour) {
   const c = x.raw;
   openSheet('Vin à racheter', `<form class="f" id="fe"><p class="status" style="margin:0">Ligne de la liste « à racheter » de la cave.</p>
     ${fld('Vin', inp('e_nom', c.libelle, 'required'))}
-    <div class="row2">${fld('Bouteilles', `<input id="e_q" type="text" inputmode="numeric" value="${c.quantite || 1}">`)}${fld('Caviste', `<select id="e_cv">${opts(CVS.map(v => [v.id, v.nom]), c.caviste_id || '', '—')}</select>`)}</div>
+    <div class="row2">${fld('Bouteilles', `<input id="e_q" type="text" inputmode="numeric" value="${c.quantite || 1}">`)}${fld('Boutique', `<select id="e_cv">${opts(MAG.map(m => [m.id, m.nom]), (magCave(c) || {}).id || '', '—')}</select>`, 'Devient le caviste dans la cave.')}</div>
     ${fld('Note', inp('e_n', c.note))}
     <div class="foot"><a class="btn" href="${APPS.cave}" target="_blank" rel="noopener">Ouvrir la cave</a><span class="spacer"></span><button class="btn pri" type="submit">Enregistrer</button></div></form>`, { back: retour || null });
-  $('fe').onsubmit = async e => { e.preventDefault(); try { CVA = rep(CVA, await upd('cave_achats', c.id, { libelle: val('e_nom'), quantite: Math.max(1, parseInt(val('e_q'), 10) || 1), caviste_id: $('e_cv').value || null, note: val('e_n') })); saveCache(); retour ? retour() : closeSheet(); } catch (err) { fail(err); } };
+  $('fe').onsubmit = async e => { e.preventDefault(); try { CVA = rep(CVA, await upd('cave_achats', c.id, { libelle: val('e_nom'), quantite: Math.max(1, parseInt(val('e_q'), 10) || 1), caviste_id: await cavisteDe($('e_cv').value || null), note: val('e_n') })); saveCache(); retour ? retour() : closeSheet(); } catch (err) { fail(err); } };
 }
 function achatForm(a, retour, defauts = {}) {
   const n = !a; a = a || { ...defauts };
@@ -871,17 +887,19 @@ function listeForm(l) {
 function renderBoutiques(el) {
   const stats = id => { const a = AC.filter(x => x.fait && x.boutique_id === id); return { n: a.length, t: a.reduce((s, x) => s + (Number(x.prix) || 0), 0) }; };
   const row = m => { const s = stats(m.id), r = aAcheter().filter(x => x.g === m.id).length;
-    return `<div class="co ro" data-bq="${m.id}"><span style="font-size:20px">🏬</span><div class="cbody"><div><b>${esc(m.nom)}</b>${m.categorie ? ` <small style="display:inline">· ${esc(m.categorie)}</small>` : ''}</div>
+    return `<div class="co ro" data-bq="${m.id}"><span style="font-size:20px">${magIcone(m) || '🏬'}</span><div class="cbody"><div><b>${esc(m.nom)}</b>${m.categorie ? ` <small style="display:inline">· ${esc(m.categorie)}</small>` : ''}</div>
       <small>${esc([r && plur(r, 'article') + ' à acheter', s.n && plur(s.n, 'achat'), m.site && m.site.replace(/^https?:\/\/(www\.)?/, '')].filter(Boolean).join(' · ') || 'Aucun achat')}</small></div><span class="px">${s.t ? eur(s.t) : ''}</span></div>`; };
-  el.innerHTML = `<p class="mini" style="margin-top:0">Ces boutiques sont les mêmes que les magasins de la liste de courses des recettes.</p>
+  el.innerHTML = `<p class="mini" style="margin-top:0">Boutiques communes à toutes les apps : magasins des recettes, cavistes de la cave (🍷) et « où l'acheter » des chats (🐈).</p>
     ${MAG.length ? `<div class="colist">${MAG.map(row).join('')}</div>` : '<div class="empty"><p>Aucune boutique.</p><button class="btn pri" id="bNew">Nouvelle boutique</button></div>'}
-    ${CVS.length ? `<h3 class="group">Cavistes (app cave)</h3><div class="colist">${CVS.map(c => `<div class="co ro"><span style="font-size:20px">🍷</span><div class="cbody"><div><b>${esc(c.nom)}</b></div><small>${esc([c.telephone, c.email].filter(Boolean).join(' · ') || ' ')}</small></div><a class="btn sm" href="${APPS.cave}" target="_blank" rel="noopener">Cave</a></div>`).join('')}</div>` : ''}`;
+`;
   if ($('bNew')) $('bNew').onclick = () => boutiqueForm();
   el.querySelectorAll('[data-bq]').forEach(d => d.onclick = () => boutiqueForm(MAG.find(m => m.id === d.dataset.bq)));
 }
 function boutiqueForm(m) {
   const n = !m; m = m || {};
+  const cv = m.caviste_id && CVS.find(c => c.id === m.caviste_id);
   openSheet(n ? 'Nouvelle boutique' : m.nom, `<form class="f" id="fb">
+    ${cv ? `<p class="status" style="margin:0">🍷 Caviste de la cave${cv.telephone || cv.email ? ' · ' + esc([cv.telephone, cv.email].filter(Boolean).join(' · ')) : ''} : le nom est partagé.</p>` : ''}
     ${fld('Nom', inp('b_nom', m.nom, 'required'))}
     ${fld('Catégorie', inp('b_cat', m.categorie, 'list="dlCatB" placeholder="ex. Supermarché, Bricolage, Mode…"'))}${dlist('dlCatB', ['Supermarché', 'Bricolage', 'Mode', 'Électronique', 'Animalerie', 'Pharmacie', 'En ligne', 'Jardinerie', 'Maison'].concat(MAG.map(x => x.categorie)))}
     ${fld('Site web', inp('b_site', m.site, 'type="url" inputmode="url" placeholder="https://"'))}
@@ -1108,6 +1126,26 @@ function openSettings() {
   $('logout').onclick = async () => { await sb.auth.signOut(); localStorage.removeItem(CACHE); location.reload(); };
 }
 
+/* ---------- temps réel : tout changement fait dans une app du foyer arrive ici tout de suite ---------- */
+const TABLES_RT = ['org_onglets', 'org_voyages', 'org_voyage_taches', 'org_sacs', 'org_affaires', 'org_listes', 'org_achats', 'org_cadeaux', 'org_elements',
+  'rec_magasins', 'rec_courses', 'cave_achats', 'cave_vins', 'cave_cavistes', 'chat_produits', 'docs'];
+let rtCh = null, rtT = null;
+function tempsReel() {
+  if (rtCh || !foyer) return;
+  rtCh = sb.channel('organiseur-' + foyer.id);
+  TABLES_RT.forEach(t => rtCh.on('postgres_changes', { event: '*', schema: 'public', table: t }, () => { clearTimeout(rtT); rtT = setTimeout(rafraichir, 400); }));
+  rtCh.subscribe();
+}
+async function rafraichir() {
+  if (document.hidden) return;
+  const a = document.activeElement;
+  if (a && $('sheet').contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.type !== 'checkbox') { rtT = setTimeout(rafraichir, 1500); return; }   // pas pendant une saisie
+  await load();
+  if (!sheetKey) return;
+  const [k, id] = sheetKey.split(':');
+  if (k === 'voy' && voyage(id)) openVoyage(id); else if (k === 'li' && LI.some(l => l.id === id)) openListe(id);
+}
+
 /* ---------- foyer ---------- */
 let onbMode = 'creer';
 document.querySelectorAll('#onbForm .seg button').forEach(b => b.onclick = () => {
@@ -1130,7 +1168,7 @@ async function enter() {
   const { data, error } = await sb.from('foyers').select('*').limit(1);
   if (error) { if (foyer) return showApp(); toast('Pas de réseau'); return; }
   if (!data.length) { $('auth').hidden = true; $('app').hidden = true; $('nav').hidden = true; $('onb').hidden = false; return; }
-  foyer = data[0]; showApp(); await load();
+  foyer = data[0]; showApp(); await load(); tempsReel();
 }
 function showApp() { $('auth').hidden = true; $('onb').hidden = true; $('app').hidden = false; $('nav').hidden = false; render(); }
 
