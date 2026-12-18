@@ -1,0 +1,1052 @@
+/* Mon organiseur — voyages, achats, cadeaux et listes du foyer.
+   Données dans Supabase (projet Perso, tables org_*), même foyer et mêmes comptes que la cave, les recettes et Mes chats.
+   Passerelles (lecture et écriture) : liste de courses et magasins des recettes (rec_courses, rec_magasins),
+   vins à racheter de la cave (cave_achats, cave_vins, cave_mouvements, cave_cavistes), stocks de Mes chats (chat_produits, chat_mouvements). */
+(() => {
+'use strict';
+const SB_URL = 'https://istppmzkpkwgxpyafcfw.supabase.co';
+const SB_KEY = 'sb_publishable_ZPXa_NiEzsUTt-D1iMQC9g_lRQoBRtk';
+const sb = window.supabase.createClient(SB_URL, SB_KEY, { auth: { persistSession: true, autoRefreshToken: true, storageKey: 'organiseur-auth-perso' } });
+const APPS = { cave: 'https://chrisvador.github.io/cave/', recettes: 'https://chrisvador.github.io/recettes/', chats: 'https://chrisvador.github.io/chats/' };
+
+/* ---------- utilitaires ---------- */
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const lsg = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? d; } catch { return d; } };
+const lss = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+const today = () => new Date().toLocaleDateString('sv-SE');
+const annee = () => new Date().getFullYear();
+const MOIS = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
+const MOISL = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
+const fmtDate = d => { if (!d) return '—'; const [y, m, j] = d.split('-').map(Number); return `${j} ${MOIS[m - 1]} ${y}`; };
+const fmtCourt = d => { if (!d) return ''; const [, m, j] = d.split('-').map(Number); return `${j} ${MOIS[m - 1]}`; };
+const daysBetween = (a, b) => Math.round((new Date(b + 'T12:00') - new Date(a + 'T12:00')) / 864e5);
+const plur = (n, s, p) => `${n} ${Math.abs(n) > 1 ? (p || s + 's') : s}`;
+const norm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+const num = v => { if (v == null) return null; const s = String(v).replace(/\s/g, '').replace(',', '.'); if (s === '') return null; const n = parseFloat(s); return isNaN(n) ? null : n; };
+const val = id => { const e = $(id); if (!e) return null; const v = e.value.trim(); return v === '' ? null : v; };
+const nval = id => num(val(id));
+const eur = n => n == null || n === '' ? '' : Number(n).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR', maximumFractionDigits: Number(n) % 1 ? 2 : 0 });
+const fmtNum = n => n == null ? '' : Number(n).toLocaleString('fr-FR', { maximumFractionDigits: 2 });
+const qte = (q, u) => q == null ? (u || '') : `${fmtNum(q)}${u ? ' ' + u : ''}`;
+const by = k => (a, b) => String(a[k] ?? '').localeCompare(String(b[k] ?? ''), 'fr');
+const uniq = a => [...new Set(a.filter(Boolean))];
+
+const I_CLOSE = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+const I_BACK = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M15 5l-7 7 7 7"/></svg>';
+const I_EDIT = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>';
+const I_COPY = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 00-1-1H5a1 1 0 00-1 1v10a1 1 0 001 1h3"/></svg>';
+const I_SHARE = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 3v13M7 8l5-5 5 5"/><path d="M5 12v8h14v-8"/></svg>';
+
+/* ---------- état ---------- */
+let me = null, foyer = null, membres = [];
+let ON = [], VY = [], VT = [], SA = [], AF = [], LI = [], AC = [], CA = [], EL = [];      // organiseur
+let MAG = [], RC = [], CVA = [], CVV = [], CVS = [], PD = [];                           // passerelles : recettes, cave, chats
+let view = lsg('og-view', null);
+let voySub = 'avenir', achSub = 'acheter', srcF = 'tous', cadSub = 'prep', persF = null, histAn = null, histQ = '', masquerFaits = lsg('og-mf', {});
+let lastSac = {};
+const CACHE = 'og-cache';
+let toastT;
+function toast(msg, ms = 2800) { const t = $('toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, ms); }
+const fail = e => { console.warn(e); toast((e && e.message) || 'Erreur'); };
+
+/* ---------- base de données ---------- */
+async function ins(t, row) { const r = await sb.from(t).insert({ foyer_id: foyer.id, ...row }).select().single(); if (r.error) throw r.error; return r.data; }
+async function insMany(t, rows) { if (!rows.length) return []; const r = await sb.from(t).insert(rows.map(x => ({ foyer_id: foyer.id, ...x }))).select(); if (r.error) throw r.error; return r.data; }
+async function upd(t, id, patch) { const r = await sb.from(t).update(patch).eq('id', id).select().single(); if (r.error) throw r.error; return r.data; }
+async function del(t, id) { const r = await sb.from(t).delete().eq('id', id); if (r.error) throw r.error; }
+const rep = (arr, row) => arr.some(x => x.id === row.id) ? arr.map(x => x.id === row.id ? row : x) : [...arr, row];
+
+function saveCache() { lss(CACHE, { uid: me && me.id, foyer, membres, ON, VY, VT, SA, AF, LI, AC, CA, EL, MAG, RC, CVA, CVV, CVS, PD }); }
+async function load() {
+  const q = (t, sel = '*') => sb.from(t).select(sel);
+  const res = await Promise.all([
+    q('foyer_membres'), q('org_onglets').order('ordre'), q('org_voyages').order('date_debut', { ascending: true, nullsFirst: false }),
+    q('org_voyage_taches').order('ordre').order('created_at'), q('org_sacs').order('ordre').order('created_at'), q('org_affaires').order('ordre').order('created_at'),
+    q('org_listes').order('created_at', { ascending: false }), q('org_achats').order('created_at'), q('org_cadeaux').order('created_at', { ascending: false }),
+    q('org_elements').order('ordre').order('created_at'),
+    q('rec_magasins').order('ordre').order('created_at'), q('rec_courses').order('created_at'),
+    q('cave_achats').order('created_at', { ascending: false }).limit(500), q('cave_vins', 'id,nom,domaine,millesime,quantite,couleur,caviste_id'), q('cave_cavistes').order('nom'),
+    q('chat_produits').eq('actif', true).order('nom')]);
+  const [m, on, vy, vt, sa, af, li, ac, ca, el, mag, rc, cva, cvv, cvs, pd] = res;
+  const orgErr = [on, vy, vt, sa, af, li, ac, ca, el, m].find(x => x.error);
+  if (orgErr) { console.warn(orgErr.error); if (!ON.length) toast('Chargement impossible : ' + orgErr.error.message); return; }
+  membres = m.data; ON = on.data; VY = vy.data; VT = vt.data; SA = sa.data; AF = af.data; LI = li.data; AC = ac.data; CA = ca.data; EL = el.data;
+  // passerelles : une app absente ne bloque pas l'organiseur
+  MAG = mag.error ? MAG : mag.data; RC = rc.error ? RC : rc.data;
+  CVA = cva.error ? CVA : cva.data; CVV = cvv.error ? CVV : cvv.data; CVS = cvs.error ? CVS : cvs.data; PD = pd.error ? PD : pd.data;
+  if (!ON.length) await ongletsParDefaut();
+  saveCache(); render();
+}
+async function ongletsParDefaut() {
+  try { ON = await insMany('org_onglets', [
+    { nom: 'Voyages', icone: '✈️', type: 'voyages', ordre: 0 }, { nom: 'Achats', icone: '🛒', type: 'achats', ordre: 1 },
+    { nom: 'Cadeaux', icone: '🎁', type: 'cadeaux', ordre: 2 }]); ON.sort((a, b) => a.ordre - b.ordre); } catch (e) { fail(e); }
+}
+
+/* ---------- navigation par onglets ---------- */
+const onglets = () => ON.filter(o => o.visible).sort((a, b) => a.ordre - b.ordre);
+const onglet = () => ON.find(o => o.id === view && o.visible) || onglets()[0];
+function paintNav() {
+  const cur = onglet();
+  $('nav').innerHTML = onglets().map(o => `<button data-v="${o.id}" aria-current="${cur && o.id === cur.id ? 'page' : 'false'}"><span class="ni" aria-hidden="true">${esc(o.icone || '📋')}</span><span class="nl">${esc(o.nom)}</span>${badge(o)}</button>`).join('');
+  $('nav').querySelectorAll('button').forEach(b => b.onclick = () => { view = b.dataset.v; lss('og-view', view); $('scroller').scrollTop = 0; render(); });
+}
+function badge(o) {
+  const n = o.type === 'achats' ? aAcheter().length : o.type === 'liste' ? EL.filter(e => e.onglet_id === o.id && !e.fait).length : 0;
+  return n ? `<span class="nbadge">${n}</span>` : '';
+}
+function render() {
+  if (!foyer) return;
+  $('sub').textContent = foyer.nom;
+  const o = onglet(); paintNav();
+  const el = $('view'), fab = $('addBtn');
+  fab.hidden = true;
+  if (!o) { $('title').textContent = 'Mon organiseur'; el.innerHTML = '<div class="empty">Aucun onglet visible : ouvrez les Réglages pour en afficher ou en créer.</div>'; return; }
+  $('title').textContent = o.nom;
+  if (o.type === 'voyages') { renderVoyages(el); fabSet('Voyage', () => voyageForm()); }
+  else if (o.type === 'achats') { renderAchats(el); if (achSub === 'listes') fabSet('Liste', () => listeForm()); if (achSub === 'boutiques') fabSet('Boutique', () => boutiqueForm()); }
+  else if (o.type === 'cadeaux') { renderCadeaux(el); fabSet('Cadeau', () => cadeauForm()); }
+  else renderListe(el, o);
+}
+function fabSet(txt, fn) { $('addTxt').textContent = txt; $('addBtn').hidden = false; $('addBtn').onclick = fn; }
+const seg = (id, opts, cur) => `<div class="seg subseg" id="${id}" role="group">${opts.map(([k, l]) => `<button type="button" data-k="${k}" aria-pressed="${k === cur}">${l}</button>`).join('')}</div>`;
+const bindSeg = (id, fn) => document.querySelectorAll(`#${id} button`).forEach(b => b.onclick = () => fn(b.dataset.k));
+
+/* ---------- fiche (panneau) ---------- */
+let sheetKey = null;
+function openSheet(title, body, { back = null, actions = '', key = null } = {}) {
+  const s = $('sheet'), old = s.querySelector('.panel'), keep = key && key === sheetKey && old ? old.scrollTop : 0;
+  sheetKey = key;
+  s.innerHTML = `<div class="panel" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="panel-head">
+    ${back ? `<button class="iconbtn" id="shBack" aria-label="Retour">${I_BACK}</button>` : ''}<h2>${esc(title)}</h2>${actions}
+    <button class="iconbtn" id="shClose" aria-label="Fermer">${I_CLOSE}</button></div><div class="panel-body">${body}</div></div>`;
+  s.hidden = false; document.body.style.overflow = 'hidden';
+  if (keep) s.querySelector('.panel').scrollTop = keep;
+  $('shClose').onclick = closeSheet;
+  if (back) $('shBack').onclick = back;
+  s.onclick = e => { if (e.target === s) closeSheet(); };
+}
+function closeSheet() { sheetKey = null; $('sheet').hidden = true; $('sheet').innerHTML = ''; document.body.style.overflow = ''; render(); }
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('sheet').hidden) closeSheet(); });
+function confirmer(titre, texte, bouton, fn, back) {
+  openSheet(titre, `<p style="margin-top:0">${texte}</p><div class="foot"><button class="btn" id="cNo">Annuler</button><button class="btn pri" id="cYes" style="background:var(--red);border-color:var(--red)">${esc(bouton)}</button></div>`, { back });
+  $('cNo').onclick = back || closeSheet;
+  $('cYes').onclick = async () => { $('cYes').disabled = true; try { await fn(); } catch (e) { fail(e); $('cYes').disabled = false; } };
+}
+const opts = (list, cur, vide = '—') => `<option value="">${vide}</option>` + list.map(([v, l]) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(l)}</option>`).join('');
+const dlist = (id, list) => `<datalist id="${id}">${uniq(list).map(x => `<option value="${esc(x)}">`).join('')}</datalist>`;
+const fld = (label, inner, small = '') => `<label class="field"><span>${label}</span>${inner}${small ? `<small>${small}</small>` : ''}</label>`;
+const inp = (id, v, extra = '') => `<input id="${id}" value="${esc(v ?? '')}" ${extra}>`;
+const inpNum = (id, v, ph = '') => `<input id="${id}" type="text" inputmode="decimal" value="${v == null ? '' : esc(String(v).replace('.', ','))}" placeholder="${ph}">`;
+const lnk = u => u ? `<a class="lien" href="${esc(/^https?:/.test(u) ? u : 'https://' + u)}" target="_blank" rel="noopener">${esc(u.replace(/^https?:\/\/(www\.)?/, '').slice(0, 48))}</a>` : '';
+
+/* ================= VOYAGES ================= */
+const CAT_T = { transport: '✈️ Transport', hebergement: '🏨 Hébergement', voiture: '🚗 Voiture & transferts', admin: '🛂 Papiers & assurances', sante: '💊 Santé', activites: '🤿 Activités', argent: '💶 Argent', maison: '🏠 Maison & animaux', autre: '📌 Autre' };
+const SUGG_T = [['Réserver le vol', 'transport'], ['Réserver l\'hébergement', 'hebergement'], ['Louer une voiture', 'voiture'], ['Réserver le parking / transfert aéroport', 'voiture'],
+  ['Vérifier les passeports', 'admin'], ['Assurance voyage', 'admin'], ['Visa / ESTA / autorisation', 'admin'], ['Enregistrement en ligne', 'transport'],
+  ['Réserver les plongées', 'activites'], ['Garde des chats', 'maison'], ['Prévenir les voisins / relever le courrier', 'maison'], ['Devises / carte bancaire', 'argent'],
+  ['Pharmacie de voyage', 'sante'], ['Imprimer les réservations', 'admin']];
+const DEFAUT_T = ['Réserver le vol', 'Réserver l\'hébergement', 'Vérifier les passeports', 'Assurance voyage', 'Garde des chats', 'Enregistrement en ligne'];
+const CAT_A = ['Vêtements', 'Toilette', 'Électronique', 'Papiers', 'Santé', 'Plongée', 'Loisirs', 'Divers'];
+const SUGG_A = [['Passeport', 'Papiers'], ['Carte d\'identité', 'Papiers'], ['Permis de conduire', 'Papiers'], ['Carte bancaire', 'Papiers'], ['Chargeur téléphone', 'Électronique'],
+  ['Adaptateur prise', 'Électronique'], ['Batterie externe', 'Électronique'], ['Écouteurs', 'Électronique'], ['Trousse de toilette', 'Toilette'], ['Crème solaire', 'Toilette'],
+  ['Médicaments', 'Santé'], ['Lunettes de soleil', 'Divers'], ['Maillot de bain', 'Vêtements'], ['Pyjama', 'Vêtements'], ['Sous-vêtements', 'Vêtements'],
+  ['Masque et tuba', 'Plongée'], ['Ordinateur de plongée', 'Plongée'], ['Carnet de plongée', 'Plongée'], ['Certificat médical plongée', 'Papiers']];
+
+const taches = vid => VT.filter(t => t.voyage_id === vid);
+const sacs = vid => SA.filter(s => s.voyage_id === vid).sort((a, b) => a.ordre - b.ordre || a.created_at.localeCompare(b.created_at));
+const affaires = vid => AF.filter(a => a.voyage_id === vid);
+const voyage = id => VY.find(v => v.id === id);
+const passe = v => !v.modele && (v.archive || (v.date_fin || v.date_debut) && (v.date_fin || v.date_debut) < today());
+function datesTxt(v) {
+  if (!v.date_debut) return v.modele ? 'Modèle' : 'Dates à définir';
+  const [a, b] = [v.date_debut, v.date_fin];
+  if (!b || a === b) return fmtDate(a);
+  const [ya, ma] = a.split('-'), [yb, mb] = b.split('-');
+  return ya === yb ? (ma === mb ? `${+a.slice(8)} → ${fmtDate(b)}` : `${fmtCourt(a)} → ${fmtDate(b)}`) : `${fmtDate(a)} → ${fmtDate(b)}`;
+}
+function quand(v) {
+  if (v.modele || !v.date_debut) return '';
+  const d = daysBetween(today(), v.date_debut), f = v.date_fin ? daysBetween(today(), v.date_fin) : d;
+  if (d > 1) return `<span class="tag">dans ${d} j</span>`;
+  if (d === 1) return '<span class="tag now">demain</span>';
+  if (d <= 0 && f >= 0) return '<span class="tag now">en cours</span>';
+  return '';
+}
+
+function renderVoyages(el) {
+  const avenir = VY.filter(v => !v.modele && !passe(v)).sort((a, b) => (a.date_debut || '9999').localeCompare(b.date_debut || '9999'));
+  const passes = VY.filter(passe).sort((a, b) => (b.date_debut || '').localeCompare(a.date_debut || ''));
+  const modeles = VY.filter(v => v.modele).sort(by('nom'));
+  const list = { avenir, passes, modeles }[voySub];
+  el.innerHTML = seg('vSeg', [['avenir', `À venir (${avenir.length})`], ['passes', `Passés (${passes.length})`], ['modeles', `Modèles (${modeles.length})`]], voySub)
+    + (list.length ? `<div class="grid">${list.map(vcard).join('')}</div>`
+      : `<div class="empty">${voySub === 'modeles' ? '<p>Un modèle sert de point de départ : préparatifs et bagages types (ex. « Séjour plongée », « Week-end »).</p><p>Crée un voyage et coche « C\'est un modèle », ou transforme un voyage existant.</p>'
+        : voySub === 'passes' ? 'Aucun voyage passé.' : '<p>Aucun voyage prévu.</p><button class="btn pri" id="vNew">Nouveau voyage</button>'}</div>`);
+  bindSeg('vSeg', k => { voySub = k; render(); });
+  if ($('vNew')) $('vNew').onclick = () => voyageForm();
+  el.querySelectorAll('[data-vy]').forEach(b => b.onclick = () => openVoyage(b.dataset.vy));
+}
+function vcard(v) {
+  const t = taches(v.id), a = affaires(v.id), tf = t.filter(x => x.fait).length, ae = a.filter(x => x.emballe).length;
+  const pct = t.length + a.length ? Math.round(100 * (tf + ae) / (t.length + a.length)) : 0;
+  const retard = t.filter(x => !x.fait && x.echeance && x.echeance < today()).length;
+  return `<button class="card vcard" data-vy="${v.id}"><div class="vh"><span class="ve">${v.modele ? '🧳' : '✈️'}</span><div style="flex:1;min-width:0"><h3>${esc(v.nom)}</h3>
+    <div class="vd">${esc([v.destination, datesTxt(v)].filter(Boolean).join(' · '))}</div></div></div>
+    <div class="tags">${quand(v)}${v.modele ? '<span class="tag mod">modèle</span>' : ''}${retard ? `<span class="tag late">${plur(retard, 'tâche')} en retard</span>` : ''}</div>
+    <div class="vs"><span>✅ ${tf}/${t.length} préparatifs</span><span>🧳 ${ae}/${a.length} affaires</span></div>
+    ${t.length + a.length && !v.modele ? `<div class="prog"><i style="width:${pct}%"></i></div>` : ''}</button>`;
+}
+
+function voyageForm(v) {
+  const n = !v; v = v || { voyageurs: membres.map(m => m.prenom).filter(Boolean).join(', ') };
+  const sources = VY.filter(x => x.id !== v.id).sort((a, b) => b.modele - a.modele || (b.date_debut || '').localeCompare(a.date_debut || ''));
+  openSheet(n ? 'Nouveau voyage' : 'Modifier le voyage', `<form class="f" id="fv">
+    ${fld('Nom', inp('v_nom', v.nom, 'required placeholder="ex. Bonaire 2027"'))}
+    ${fld('Destination', inp('v_dest', v.destination))}
+    <div class="row2">${fld('Départ', `<input type="date" id="v_d1" value="${esc(v.date_debut || '')}">`)}${fld('Retour', `<input type="date" id="v_d2" value="${esc(v.date_fin || '')}">`)}</div>
+    ${fld('Voyageurs', inp('v_qui', v.voyageurs))}
+    ${fld('Notes', `<textarea id="v_notes">${esc(v.notes || '')}</textarea>`)}
+    ${n ? `${fld('Partir d\'un modèle ou d\'un voyage', `<select id="v_src">${opts(sources.map(s => [s.id, (s.modele ? '🧳 ' : '') + s.nom + (s.date_debut ? ' (' + s.date_debut.slice(0, 4) + ')' : '')]), lsg('og-src', ''), 'Aucun (partir de zéro)')}</select>`)}
+      <div class="chk" id="v_copy"><label class="check"><input type="checkbox" id="v_cp" checked><span>Reprendre les préparatifs (remis à faire)</span></label>
+      <label class="check"><input type="checkbox" id="v_cb" checked><span>Reprendre les sacs et les affaires (remis à préparer)</span></label></div>
+      <label class="check" id="v_defF"><input type="checkbox" id="v_def" checked><span>Ajouter les préparatifs courants (vol, hébergement, passeports, assurance, garde des chats…)</span></label>` : ''}
+    <label class="check"><input type="checkbox" id="v_mod"${v.modele ? ' checked' : ''}><span>C'est un modèle (réutilisable, sans dates)</span></label>
+    ${!n ? `<label class="check"><input type="checkbox" id="v_arch"${v.archive ? ' checked' : ''}><span>Archivé (classé dans les voyages passés)</span></label>` : ''}
+    <p class="err" id="v_err"></p>
+    <div class="foot">${!n ? '<button class="btn danger" type="button" id="v_del">Supprimer</button><span class="spacer"></span>' : ''}<button class="btn pri" type="submit">${n ? 'Créer' : 'Enregistrer'}</button></div></form>`,
+    { back: n ? null : () => openVoyage(v.id, 'infos') });
+  const paintSrc = () => { if (!$('v_src')) return; const s = !!$('v_src').value; $('v_copy').hidden = !s; $('v_defF').hidden = s; };
+  if ($('v_src')) { $('v_src').onchange = paintSrc; paintSrc(); }
+  $('fv').onsubmit = async e => {
+    e.preventDefault();
+    const row = { nom: val('v_nom'), destination: val('v_dest'), date_debut: val('v_d1'), date_fin: val('v_d2'), voyageurs: val('v_qui'), notes: val('v_notes'), modele: $('v_mod').checked };
+    if (row.date_debut && row.date_fin && row.date_fin < row.date_debut) { $('v_err').textContent = 'Le retour est avant le départ.'; return; }
+    if ($('v_arch')) row.archive = $('v_arch').checked;
+    try {
+      if (n) {
+        const nv = await ins('org_voyages', row); VY = rep(VY, nv);
+        const src = $('v_src').value; lss('og-src', src);
+        if (src) await copierVoyage(src, nv.id, { prep: $('v_cp').checked, bag: $('v_cb').checked });
+        else if ($('v_def').checked) VT = [...VT, ...await insMany('org_voyage_taches', DEFAUT_T.map((t, i) => ({ voyage_id: nv.id, titre: t, categorie: SUGG_T.find(s => s[0] === t)[1], ordre: i })))];
+        voySub = nv.modele ? 'modeles' : 'avenir'; saveCache(); openVoyage(nv.id, 'prep');
+      } else { VY = rep(VY, await upd('org_voyages', v.id, row)); saveCache(); openVoyage(v.id, 'infos'); }
+    } catch (err) { $('v_err').textContent = err.message; }
+  };
+  if ($('v_del')) $('v_del').onclick = () => confirmer('Supprimer le voyage', `Supprimer « <b>${esc(v.nom)}</b> » avec ses préparatifs, sacs et affaires ?`, 'Supprimer', async () => {
+    await del('org_voyages', v.id); VY = VY.filter(x => x.id !== v.id); VT = VT.filter(x => x.voyage_id !== v.id); SA = SA.filter(x => x.voyage_id !== v.id); AF = AF.filter(x => x.voyage_id !== v.id);
+    saveCache(); closeSheet(); toast('Voyage supprimé');
+  }, () => voyageForm(v));
+}
+
+async function copierVoyage(srcId, destId, { prep = true, bag = true, sacIds = null, sansAffectation = true } = {}) {
+  if (prep) {
+    const exist = new Set(taches(destId).map(t => norm(t.titre)));
+    const rows = taches(srcId).filter(t => !exist.has(norm(t.titre))).map(t => ({ voyage_id: destId, titre: t.titre, categorie: t.categorie, lien: t.lien, note: t.note, ordre: t.ordre }));
+    VT = [...VT, ...await insMany('org_voyage_taches', rows)];
+  }
+  if (bag) {
+    const map = {};
+    for (const s of sacs(srcId).filter(s => !sacIds || sacIds.includes(s.id))) {
+      const meme = sacs(destId).find(d => norm(d.nom) === norm(s.nom));
+      if (meme) map[s.id] = meme.id;
+      else { const ns = await ins('org_sacs', { voyage_id: destId, nom: s.nom, proprietaire: s.proprietaire, ordre: s.ordre }); SA = [...SA, ns]; map[s.id] = ns.id; }
+    }
+    const rows = affaires(srcId).filter(a => a.sac_id ? map[a.sac_id] : sansAffectation)
+      .map(a => ({ voyage_id: destId, sac_id: a.sac_id ? map[a.sac_id] : null, nom: a.nom, quantite: a.quantite, categorie: a.categorie, note: a.note, ordre: a.ordre }));
+    AF = [...AF, ...await insMany('org_affaires', rows)];
+  }
+}
+
+let voyTab = 'prep';
+function openVoyage(id, tab) {
+  const v = voyage(id); if (!v) return closeSheet();
+  if (tab) voyTab = tab;
+  const t = taches(id), a = affaires(id), budget = t.reduce((s, x) => s + (Number(x.cout) || 0), 0);
+  const facts = `<div class="facts"><div class="fact"><span>Dates</span><strong>${esc(datesTxt(v))}</strong></div>
+    ${v.destination ? `<div class="fact"><span>Destination</span><strong>${esc(v.destination)}</strong></div>` : ''}
+    <div class="fact"><span>Préparatifs</span><strong>${t.filter(x => x.fait).length}/${t.length}</strong></div>
+    <div class="fact"><span>Affaires prêtes</span><strong>${a.filter(x => x.emballe).length}/${a.length}</strong></div>
+    ${budget ? `<div class="fact"><span>Budget saisi</span><strong>${eur(budget)}</strong></div>` : ''}</div>`;
+  let body = facts + seg('voTab', [['prep', 'Préparatifs'], ['bag', 'Bagages'], ['infos', 'Infos']], voyTab);
+  body += voyTab === 'prep' ? prepHtml(v) : voyTab === 'bag' ? bagHtml(v) : infosHtml(v);
+  openSheet(v.nom, body, { key: 'voy:' + id, actions: `<button class="iconbtn" id="voDup" aria-label="Dupliquer le voyage" title="Dupliquer">${I_COPY}</button><button class="iconbtn" id="voEdit" aria-label="Modifier le voyage" title="Modifier">${I_EDIT}</button>` });
+  bindSeg('voTab', k => openVoyage(id, k));
+  $('voEdit').onclick = () => voyageForm(v);
+  $('voDup').onclick = () => dupliquerForm(v);
+  if (voyTab === 'prep') bindPrep(v); else if (voyTab === 'bag') bindBag(v); else bindInfos(v);
+}
+
+/* préparatifs */
+function prepHtml(v) {
+  const t = taches(v.id), have = new Set(t.map(x => norm(x.titre)));
+  const sugg = SUGG_T.filter(s => !have.has(norm(s[0])));
+  const ligne = x => {
+    const late = !x.fait && x.echeance && x.echeance < today();
+    const info = [x.echeance && (late ? '⚠︎ ' : '') + 'avant le ' + fmtCourt(x.echeance), x.cout != null && eur(x.cout), x.reference && 'réf. ' + x.reference, x.fait && x.fait_le && 'fait le ' + fmtCourt(x.fait_le), x.note].filter(Boolean).join(' · ');
+    return `<div class="co${x.fait ? ' done' : ''}" data-ta="${x.id}"><button class="cbox" data-tk="${x.id}" aria-label="${x.fait ? 'Décocher' : 'Cocher'} ${esc(x.titre)}">${x.fait ? '✓' : ''}</button>
+      <div class="cbody"><div>${esc(x.titre)}</div>${info ? `<small${late ? ' style="color:var(--red)"' : ''}>${esc(info)}</small>` : ''}</div><span></span>
+      <button class="cdel" data-td="${x.id}" aria-label="Supprimer ${esc(x.titre)}">✕</button></div>`;
+  };
+  let groupes = '';
+  for (const [k, l] of Object.entries(CAT_T)) {
+    const items = t.filter(x => (CAT_T[x.categorie] ? x.categorie : 'autre') === k).sort((a, b) => a.fait - b.fait || (a.echeance || '9').localeCompare(b.echeance || '9') || a.ordre - b.ordre);
+    if (items.length) groupes += `<h3 class="group">${l} <small>${items.filter(x => !x.fait).length ? plur(items.filter(x => !x.fait).length, 'à faire', 'à faire') : 'tout est fait'}</small></h3><div class="colist">${items.map(ligne).join('')}</div>`;
+  }
+  return `<form class="addco" id="tAdd"><input id="tTxt" placeholder="Ajouter une chose à faire" autocomplete="off" aria-label="Nouvelle tâche">
+      <select id="tCat" aria-label="Catégorie">${Object.entries(CAT_T).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>
+      <button class="btn pri" type="submit" aria-label="Ajouter">+</button></form>
+    ${sugg.length ? `<div class="qadd" aria-label="Suggestions">${sugg.map(s => `<button type="button" data-sg="${esc(s[0])}">+ ${esc(s[0])}</button>`).join('')}</div>` : ''}
+    ${groupes || '<div class="empty">Aucun préparatif. Ajoute-en ci-dessus ou touche une suggestion.</div>'}`;
+}
+function bindPrep(v) {
+  const add = async (titre, categorie) => { try { VT = [...VT, await ins('org_voyage_taches', { voyage_id: v.id, titre, categorie, ordre: taches(v.id).length })]; saveCache(); openVoyage(v.id); } catch (e) { fail(e); } };
+  $('tAdd').onsubmit = e => { e.preventDefault(); const t = val('tTxt'); if (t) add(t, $('tCat').value); };
+  document.querySelectorAll('[data-sg]').forEach(b => b.onclick = () => add(b.dataset.sg, SUGG_T.find(s => s[0] === b.dataset.sg)[1]));
+  document.querySelectorAll('[data-tk]').forEach(b => b.onclick = async e => {
+    e.stopPropagation(); const x = VT.find(y => y.id === b.dataset.tk);
+    try { VT = rep(VT, await upd('org_voyage_taches', x.id, { fait: !x.fait, fait_le: x.fait ? null : today() })); saveCache(); openVoyage(v.id); } catch (err) { fail(err); }
+  });
+  document.querySelectorAll('[data-td]').forEach(b => b.onclick = async e => { e.stopPropagation(); try { await del('org_voyage_taches', b.dataset.td); VT = VT.filter(y => y.id !== b.dataset.td); saveCache(); openVoyage(v.id); } catch (err) { fail(err); } });
+  document.querySelectorAll('[data-ta]').forEach(d => d.onclick = e => { if (e.target.closest('.cbox,.cdel')) return; tacheForm(v, VT.find(y => y.id === d.dataset.ta)); });
+}
+function tacheForm(v, x) {
+  openSheet('Préparatif', `<form class="f" id="ft">
+    ${fld('Quoi', inp('t_t', x.titre, 'required'))}
+    <div class="row2">${fld('Catégorie', `<select id="t_c">${Object.entries(CAT_T).map(([k, l]) => `<option value="${k}"${k === x.categorie ? ' selected' : ''}>${l}</option>`).join('')}</select>`)}
+      ${fld('À faire avant le', `<input type="date" id="t_e" value="${esc(x.echeance || '')}">`)}</div>
+    <div class="row2">${fld('Coût (€)', inpNum('t_px', x.cout, 'Facultatif'))}${fld('N° de réservation', inp('t_ref', x.reference))}</div>
+    ${fld('Lien', inp('t_l', x.lien, 'type="url" inputmode="url" placeholder="https://"'))}
+    ${fld('Note', `<textarea id="t_n">${esc(x.note || '')}</textarea>`)}
+    <label class="check"><input type="checkbox" id="t_f"${x.fait ? ' checked' : ''}><span>Fait</span></label>
+    <div class="foot"><button class="btn pri" type="submit">Enregistrer</button></div></form>`, { back: () => openVoyage(v.id) });
+  $('ft').onsubmit = async e => {
+    e.preventDefault(); const f = $('t_f').checked;
+    try { VT = rep(VT, await upd('org_voyage_taches', x.id, { titre: val('t_t'), categorie: $('t_c').value, echeance: val('t_e'), cout: nval('t_px'), reference: val('t_ref'), lien: val('t_l'), note: val('t_n'), fait: f, fait_le: f ? (x.fait_le || today()) : null })); saveCache(); openVoyage(v.id); } catch (err) { fail(err); }
+  };
+}
+
+/* bagages */
+function bagHtml(v) {
+  const S = sacs(v.id), A = affaires(v.id), cur = lastSac[v.id] && S.some(s => s.id === lastSac[v.id]) ? lastSac[v.id] : (S[0] || {}).id || '';
+  const have = new Set(A.map(a => norm(a.nom)));
+  const ligne = a => `<div class="co${a.emballe ? ' done' : ''}" data-af="${a.id}"><button class="cbox" data-ak="${a.id}" aria-label="${a.emballe ? 'Retirer' : 'Marquer prêt'} : ${esc(a.nom)}">${a.emballe ? '✓' : ''}</button>
+    <div class="cbody"><div>${a.quantite > 1 ? `<b>${a.quantite} ×</b> ` : ''}${esc(a.nom)}</div>${a.categorie || a.note ? `<small>${esc([a.categorie, a.note].filter(Boolean).join(' · '))}</small>` : ''}</div>
+    <select class="cmag" data-am="${a.id}" aria-label="Sac de ${esc(a.nom)}">${opts(S.map(s => [s.id, s.nom]), a.sac_id || '', 'Sans sac')}</select>
+    <button class="cdel" data-ad="${a.id}" aria-label="Supprimer ${esc(a.nom)}">✕</button></div>`;
+  const groupe = (s, items) => `<div class="sach"><h3 class="group" style="flex:1">${esc(s ? s.nom : 'Sans sac')}${s && s.proprietaire ? ` <small>${esc(s.proprietaire)}</small>` : ''} <small>${items.filter(x => x.emballe).length}/${items.length} prêts</small></h3>
+    ${s ? `<button class="btn sm" data-se="${s.id}" aria-label="Modifier le sac ${esc(s.nom)}">${I_EDIT}</button>` : ''}</div>
+    ${items.length ? `<div class="colist">${items.sort((a, b) => a.emballe - b.emballe || String(a.categorie || '').localeCompare(String(b.categorie || ''), 'fr') || a.nom.localeCompare(b.nom, 'fr')).map(ligne).join('')}</div>` : '<p class="mini">Sac vide.</p>'}`;
+  let corps = S.map(s => groupe(s, A.filter(a => a.sac_id === s.id))).join('');
+  const sans = A.filter(a => !a.sac_id || !S.some(s => s.id === a.sac_id)); if (sans.length) corps += groupe(null, sans);
+  return `<div class="foot" style="justify-content:flex-start;margin:0 0 12px"><button class="btn sm" id="sNew">+ Sac</button><button class="btn sm" id="bImp">${I_COPY}Reprendre d'un autre voyage</button>
+      ${A.some(a => a.emballe) ? '<button class="btn sm" id="bReset">Tout remettre à préparer</button>' : ''}<button class="btn sm" id="bShare">${I_SHARE}Partager</button></div>
+    <form class="addco" id="aAdd"><input id="aTxt" placeholder="Ajouter une affaire (ex. 3 t-shirts)" autocomplete="off" aria-label="Nouvelle affaire">
+      <select id="aSac" aria-label="Sac">${opts(S.map(s => [s.id, s.nom]), cur, 'Sans sac')}</select>
+      <button class="btn pri" type="submit" aria-label="Ajouter">+</button></form>
+    <div class="qadd">${SUGG_A.filter(s => !have.has(norm(s[0]))).map(s => `<button type="button" data-as="${esc(s[0])}">+ ${esc(s[0])}</button>`).join('')}</div>
+    ${A.length || S.length ? corps : '<div class="empty"><p>Crée tes sacs (valise Chris, valise Véro, bagage cabine, sac de plongée…) puis ajoute les affaires.</p><p>Ou reprends les bagages d\'un voyage précédent ou d\'un modèle.</p></div>'}`;
+}
+function parseQte(t) { const m = t.match(/^(\d+)\s*(?:x|×)?\s+(.+)$/i); return m ? { q: parseInt(m[1], 10), nom: m[2].trim() } : { q: 1, nom: t.trim() }; }
+function bindBag(v) {
+  const add = async (texte, categorie) => {
+    const { q, nom } = parseQte(texte), sac = $('aSac').value || null; lastSac[v.id] = sac;
+    try { AF = [...AF, await ins('org_affaires', { voyage_id: v.id, sac_id: sac, nom, quantite: q, categorie, ordre: affaires(v.id).length })]; saveCache(); openVoyage(v.id); setTimeout(() => $('aTxt') && $('aTxt').focus(), 0); } catch (e) { fail(e); }
+  };
+  $('aAdd').onsubmit = e => { e.preventDefault(); const t = val('aTxt'); if (t) add(t, null); };
+  $('aSac').onchange = () => { lastSac[v.id] = $('aSac').value; };
+  document.querySelectorAll('[data-as]').forEach(b => b.onclick = () => add(b.dataset.as, SUGG_A.find(s => s[0] === b.dataset.as)[1]));
+  document.querySelectorAll('[data-ak]').forEach(b => b.onclick = async e => {
+    e.stopPropagation(); const a = AF.find(y => y.id === b.dataset.ak);
+    try { AF = rep(AF, await upd('org_affaires', a.id, { emballe: !a.emballe })); saveCache(); openVoyage(v.id); } catch (err) { fail(err); }
+  });
+  document.querySelectorAll('[data-am]').forEach(s => { s.onclick = e => e.stopPropagation(); s.onchange = async () => { try { AF = rep(AF, await upd('org_affaires', s.dataset.am, { sac_id: s.value || null })); saveCache(); openVoyage(v.id); } catch (err) { fail(err); } }; });
+  document.querySelectorAll('[data-ad]').forEach(b => b.onclick = async e => { e.stopPropagation(); try { await del('org_affaires', b.dataset.ad); AF = AF.filter(y => y.id !== b.dataset.ad); saveCache(); openVoyage(v.id); } catch (err) { fail(err); } });
+  document.querySelectorAll('[data-af]').forEach(d => d.onclick = e => { if (e.target.closest('.cbox,.cdel,select')) return; affaireForm(v, AF.find(y => y.id === d.dataset.af)); });
+  document.querySelectorAll('[data-se]').forEach(b => b.onclick = () => sacForm(v, SA.find(s => s.id === b.dataset.se)));
+  $('sNew').onclick = () => sacForm(v);
+  $('bImp').onclick = () => importBagages(v);
+  $('bShare').onclick = () => partagerTexte(v.nom + ' — bagages', sacs(v.id).concat([null]).map(s => {
+    const it = affaires(v.id).filter(a => s ? a.sac_id === s.id : !a.sac_id); if (!it.length) return '';
+    return `${s ? s.nom : 'Sans sac'}\n${it.map(a => `${a.emballe ? '☑' : '☐'} ${a.quantite > 1 ? a.quantite + ' × ' : ''}${a.nom}`).join('\n')}`;
+  }).filter(Boolean).join('\n\n'));
+  if ($('bReset')) $('bReset').onclick = async () => {
+    const { error } = await sb.from('org_affaires').update({ emballe: false }).eq('voyage_id', v.id); if (error) return fail(error);
+    AF = AF.map(a => a.voyage_id === v.id ? { ...a, emballe: false } : a); saveCache(); openVoyage(v.id);
+  };
+}
+function sacForm(v, s) {
+  const n = !s; s = s || {};
+  openSheet(n ? 'Nouveau sac' : 'Sac', `<form class="f" id="fs">
+    ${fld('Nom', inp('s_nom', s.nom, 'required placeholder="ex. Valise Chris, Bagage cabine, Sac plongée"'))}
+    ${fld('À qui', inp('s_qui', s.proprietaire, 'list="dlQui"'))}${dlist('dlQui', membres.map(m => m.prenom).concat(SA.map(x => x.proprietaire)))}
+    <div class="foot">${!n ? '<button class="btn danger" type="button" id="s_del">Supprimer le sac</button><span class="spacer"></span>' : ''}<button class="btn pri" type="submit">${n ? 'Créer' : 'Enregistrer'}</button></div></form>`, { back: () => openVoyage(v.id) });
+  $('fs').onsubmit = async e => {
+    e.preventDefault();
+    try {
+      const row = { nom: val('s_nom'), proprietaire: val('s_qui') };
+      const r = n ? await ins('org_sacs', { ...row, voyage_id: v.id, ordre: sacs(v.id).length }) : await upd('org_sacs', s.id, row);
+      SA = rep(SA, r); if (n) lastSac[v.id] = r.id; saveCache(); openVoyage(v.id, 'bag');
+    } catch (err) { fail(err); }
+  };
+  if ($('s_del')) $('s_del').onclick = () => confirmer('Supprimer le sac', `Supprimer « <b>${esc(s.nom)}</b> » ? Ses affaires restent dans le voyage, « sans sac ».`, 'Supprimer', async () => {
+    await del('org_sacs', s.id); SA = SA.filter(x => x.id !== s.id); AF = AF.map(a => a.sac_id === s.id ? { ...a, sac_id: null } : a); saveCache(); openVoyage(v.id, 'bag');
+  }, () => sacForm(v, s));
+}
+function affaireForm(v, a) {
+  openSheet('Affaire', `<form class="f" id="fa">
+    <div class="row2">${fld('Quoi', inp('a_nom', a.nom, 'required'))}${fld('Quantité', `<input id="a_q" type="text" inputmode="numeric" value="${a.quantite}">`)}</div>
+    <div class="row2">${fld('Sac', `<select id="a_s">${opts(sacs(v.id).map(s => [s.id, s.nom]), a.sac_id || '', 'Sans sac')}</select>`)}
+      ${fld('Catégorie', inp('a_c', a.categorie, 'list="dlCatA"'))}</div>${dlist('dlCatA', CAT_A.concat(AF.map(x => x.categorie)))}
+    ${fld('Note', inp('a_n', a.note))}
+    <div class="foot"><button class="btn pri" type="submit">Enregistrer</button></div></form>`, { back: () => openVoyage(v.id) });
+  $('fa').onsubmit = async e => {
+    e.preventDefault();
+    try { AF = rep(AF, await upd('org_affaires', a.id, { nom: val('a_nom'), quantite: Math.max(1, parseInt(val('a_q'), 10) || 1), sac_id: $('a_s').value || null, categorie: val('a_c'), note: val('a_n') })); saveCache(); openVoyage(v.id); } catch (err) { fail(err); }
+  };
+}
+function importBagages(v) {
+  const src = VY.filter(x => x.id !== v.id && (sacs(x.id).length || affaires(x.id).length)).sort((a, b) => b.modele - a.modele || (b.date_debut || '').localeCompare(a.date_debut || ''));
+  if (!src.length) { toast('Aucun autre voyage avec des bagages'); return; }
+  let cur = src[0].id;
+  const paint = () => {
+    const S = sacs(cur), sans = affaires(cur).filter(a => !a.sac_id).length;
+    openSheet('Reprendre des bagages', `<form class="f" id="fi">
+      ${fld('Depuis', `<select id="i_src">${src.map(s => `<option value="${s.id}"${s.id === cur ? ' selected' : ''}>${esc((s.modele ? '🧳 ' : '') + s.nom + (s.date_debut ? ' (' + s.date_debut.slice(0, 4) + ')' : ''))}</option>`).join('')}</select>`)}
+      <div class="chk">${S.map(s => `<label class="check"><input type="checkbox" data-is="${s.id}" checked><span>${esc(s.nom)} <small class="mini">${plur(affaires(cur).filter(a => a.sac_id === s.id).length, 'affaire')}</small></span></label>`).join('')}
+      ${sans ? `<label class="check"><input type="checkbox" id="i_sans" checked><span>Affaires sans sac <small class="mini">${sans}</small></span></label>` : ''}</div>
+      <p class="status">Les affaires sont recopiées « à préparer ». Un sac du même nom est complété (sans doublon de sac).</p>
+      <div class="foot"><button class="btn pri" type="submit">Reprendre</button></div></form>`, { back: () => openVoyage(v.id, 'bag') });
+    $('i_src').onchange = () => { cur = $('i_src').value; paint(); };
+    $('fi').onsubmit = async e => {
+      e.preventDefault();
+      const ids = [...document.querySelectorAll('[data-is]')].filter(c => c.checked).map(c => c.dataset.is);
+      try { await copierVoyage(cur, v.id, { prep: false, bag: true, sacIds: ids, sansAffectation: !!($('i_sans') && $('i_sans').checked) }); saveCache(); openVoyage(v.id, 'bag'); toast('Bagages repris'); } catch (err) { fail(err); }
+    };
+  };
+  paint();
+}
+function dupliquerForm(v) {
+  openSheet('Dupliquer « ' + v.nom + ' »', `<form class="f" id="fd">
+    ${fld('Nom du nouveau voyage', inp('d_nom', v.modele ? '' : v.nom.replace(/\s*\d{4}$/, '') + ' ' + (annee() + 1), 'required'))}
+    ${fld('Destination', inp('d_dest', v.destination))}
+    <div class="row2">${fld('Départ', '<input type="date" id="d_d1">')}${fld('Retour', '<input type="date" id="d_d2">')}</div>
+    <div class="chk"><label class="check"><input type="checkbox" id="d_p" checked><span>Préparatifs (remis à faire)</span></label>
+    <label class="check"><input type="checkbox" id="d_b" checked><span>Sacs et affaires (remis à préparer)</span></label>
+    <label class="check"><input type="checkbox" id="d_m"><span>En faire un modèle</span></label></div>
+    <div class="foot"><button class="btn pri" type="submit">Dupliquer</button></div></form>`, { back: () => openVoyage(v.id) });
+  $('fd').onsubmit = async e => {
+    e.preventDefault();
+    try {
+      const nv = await ins('org_voyages', { nom: val('d_nom'), destination: val('d_dest'), date_debut: val('d_d1'), date_fin: val('d_d2'), voyageurs: v.voyageurs, notes: v.notes, modele: $('d_m').checked });
+      VY = rep(VY, nv); await copierVoyage(v.id, nv.id, { prep: $('d_p').checked, bag: $('d_b').checked });
+      voySub = nv.modele ? 'modeles' : 'avenir'; saveCache(); openVoyage(nv.id, 'prep'); toast('Voyage dupliqué');
+    } catch (err) { fail(err); }
+  };
+}
+function infosHtml(v) {
+  const t = taches(v.id).filter(x => x.cout != null || x.reference || x.lien);
+  return `${v.voyageurs ? `<div class="note"><b>Voyageurs</b>${esc(v.voyageurs)}</div>` : ''}
+    ${v.notes ? `<div class="note"><b>Notes</b>${esc(v.notes)}</div>` : ''}
+    ${t.length ? `<h3 class="group">Réservations et coûts</h3><div class="colist">${t.map(x => `<div class="co ro" data-ta="${x.id}"><span>${x.fait ? '✅' : '⏳'}</span><div class="cbody"><div>${esc(x.titre)}</div><small>${[x.reference && 'réf. ' + esc(x.reference), lnk(x.lien)].filter(Boolean).join(' · ')}</small></div><span class="px">${eur(x.cout)}</span></div>`).join('')}</div>` : ''}
+    <div class="foot" style="justify-content:flex-start;margin-top:16px"><button class="btn" id="iEdit">${I_EDIT}Modifier</button><button class="btn" id="iDup">${I_COPY}Dupliquer</button>
+      ${!v.modele ? `<button class="btn" id="iArch">${v.archive ? 'Désarchiver' : 'Archiver'}</button>` : ''}<button class="btn" id="iShare">${I_SHARE}Partager</button></div>`;
+}
+function bindInfos(v) {
+  $('iEdit').onclick = () => voyageForm(v); $('iDup').onclick = () => dupliquerForm(v);
+  if ($('iArch')) $('iArch').onclick = async () => { try { VY = rep(VY, await upd('org_voyages', v.id, { archive: !v.archive })); saveCache(); openVoyage(v.id); } catch (e) { fail(e); } };
+  document.querySelectorAll('[data-ta]').forEach(d => d.onclick = e => { if (e.target.closest('a')) return; tacheForm(v, VT.find(y => y.id === d.dataset.ta)); });
+  $('iShare').onclick = () => partagerTexte(v.nom, [`${v.nom}${v.destination ? ' — ' + v.destination : ''}`, datesTxt(v), '',
+    'Préparatifs :', ...taches(v.id).map(x => `${x.fait ? '☑' : '☐'} ${x.titre}${x.reference ? ' (réf. ' + x.reference + ')' : ''}${x.echeance && !x.fait ? ' — avant le ' + fmtCourt(x.echeance) : ''}`)].join('\n'));
+}
+async function partagerTexte(titre, txt) {
+  try { if (navigator.share) await navigator.share({ title: titre, text: txt }); else { await navigator.clipboard.writeText(txt); toast('Copié dans le presse-papiers'); } } catch {}
+}
+
+/* ================= ACHATS ================= */
+const magNom = id => (MAG.find(m => m.id === id) || {}).nom || '';
+const cavNom = id => (CVS.find(c => c.id === id) || {}).nom || '';
+const listeNom = id => (LI.find(l => l.id === id) || {}).nom || '';
+const SRC = { org: 'Organiseur', recettes: 'Recettes', cave: 'Cave', chats: 'Mes chats' };
+function stockEst(p) { return Math.max(0, Number(p.stock_ref) - Number(p.conso_jour) * Math.max(0, daysBetween(p.date_ref, today()))); }
+const UNI = { kg: 'kg', sachet: 'sachets', boite: 'boîtes', piece: 'pièces', unite: 'unités', l: 'l' };
+function chatsAlerte() {
+  return PD.filter(p => Number(p.conso_jour) > 0 && Math.floor(stockEst(p) / Number(p.conso_jour)) <= (p.seuil_jours || 7));
+}
+// Tout ce qui reste à acheter, toutes apps confondues
+function aAcheter() {
+  const out = [];
+  for (const a of AC.filter(x => !x.fait)) { const l = LI.find(y => y.id === a.liste_id); if (l && l.archive) continue;
+    out.push({ src: 'org', id: a.id, nom: a.nom, q: qte(a.quantite, a.unite), g: a.boutique_id || (l && l.boutique_id) || null, info: [a.liste_id && '📋 ' + listeNom(a.liste_id), a.note, a.prix != null && eur(a.prix)], raw: a }); }
+  for (const c of RC.filter(x => !x.coche)) out.push({ src: 'recettes', id: c.id, nom: c.nom, q: qte(c.quantite, c.unite), g: c.magasin_id || null, info: [c.note], raw: c });
+  for (const c of CVA.filter(x => !x.fait)) { const v = CVV.find(y => y.id === c.vin_id); out.push({ src: 'cave', id: c.id, nom: c.libelle, q: c.quantite > 1 ? c.quantite + ' btl' : '1 btl', g: c.caviste_id ? 'cv:' + c.caviste_id : (v && v.caviste_id ? 'cv:' + v.caviste_id : 'cave'), info: [c.note], raw: c }); }
+  for (const p of chatsAlerte()) { const j = Math.floor(stockEst(p) / Number(p.conso_jour)); out.push({ src: 'chats', id: p.id, nom: p.nom, q: '', g: 'chats', info: [j <= 0 ? 'rupture estimée' : `reste ~${j} j`, p.fournisseur], raw: p }); }
+  return out;
+}
+const gNom = g => g === null ? 'Sans boutique' : g === 'cave' ? '🍷 Cave (sans caviste)' : g === 'chats' ? '🐈 Stocks des chats' : g.startsWith('cv:') ? '🍷 ' + (cavNom(g.slice(3)) || 'Caviste') : magNom(g) || 'Boutique supprimée';
+
+function renderAchats(el) {
+  const nb = aAcheter().length;
+  const tete = seg('aSeg', [['acheter', `À acheter${nb ? ' (' + nb + ')' : ''}`], ['listes', 'Listes'], ['boutiques', 'Boutiques'], ['historique', 'Historique']], achSub);
+  el.innerHTML = tete + '<div id="aBody"></div>';
+  bindSeg('aSeg', k => { achSub = k; render(); });
+  const b = $('aBody');
+  if (achSub === 'acheter') renderAcheter(b); else if (achSub === 'listes') renderListes(b); else if (achSub === 'boutiques') renderBoutiques(b); else renderHisto(b);
+}
+function ligneAchat(x, { avecSrc = true } = {}) {
+  const info = x.info.filter(Boolean).join(' · ');
+  const cadeau = x.src === 'org' && CA.find(c => c.achat_id === x.id);
+  return `<div class="co" data-it="${x.src}:${x.id}"><button class="cbox" data-ck="${x.src}:${x.id}" aria-label="Acheté : ${esc(x.nom)}"></button>
+    <div class="cbody"><div>${x.q ? `<b>${esc(x.q)}</b> ` : ''}${esc(x.nom)}${avecSrc && x.src !== 'org' ? `<span class="src ${x.src}">${SRC[x.src]}</span>` : ''}${cadeau ? '<span class="src cadeau">Cadeau</span>' : ''}</div>${info ? `<small>${esc(info)}</small>` : ''}</div>
+    <span></span>${x.src === 'chats' ? '<span></span>' : `<button class="cdel" data-dl="${x.src}:${x.id}" aria-label="Retirer ${esc(x.nom)}">✕</button>`}</div>`;
+}
+function renderAcheter(el) {
+  const all = aAcheter(), items = all.filter(x => srcF === 'tous' || x.src === srcF);
+  const cnt = k => all.filter(x => k === 'tous' || x.src === k).length;
+  const ordreG = [...MAG.map(m => m.id), ...CVS.map(c => 'cv:' + c.id), 'cave', 'chats', null];
+  let corps = '';
+  for (const g of [...new Set(items.map(x => x.g))].sort((a, b) => ordreG.indexOf(a) - ordreG.indexOf(b))) {
+    const its = items.filter(x => x.g === g).sort((a, b) => a.nom.localeCompare(b.nom, 'fr'));
+    corps += `<h3 class="group">${esc(gNom(g))} <small>${plur(its.length, 'article')}</small></h3><div class="colist">${its.map(x => ligneAchat(x)).join('')}</div>`;
+  }
+  el.innerHTML = `<form class="addco" id="acAdd"><input id="acTxt" placeholder="Ajouter (ex. 2 l lait, ampoules E27…)" autocomplete="off" aria-label="Nouvel achat">
+      <select id="acDest" aria-label="Ajouter dans">${[['org', 'Organiseur'], ['recettes', 'Courses (recettes)'], ['cave', 'Vin à racheter (cave)']].map(([k, l]) => `<option value="${k}"${k === lsg('og-dest', 'org') ? ' selected' : ''}>${l}</option>`).join('')}</select>
+      <select id="acMag" aria-label="Boutique">${opts(MAG.map(m => [m.id, m.nom]), '', 'Boutique…')}</select>
+      <button class="btn pri" type="submit" aria-label="Ajouter">+</button></form>
+    <div class="chips" role="group" aria-label="Origine">${[['tous', 'Tout'], ['org', '📋 Organiseur'], ['recettes', '🍳 Recettes'], ['cave', '🍷 Cave'], ['chats', '🐈 Chats']].map(([k, l]) => `<button class="chip" data-sf="${k}" aria-pressed="${srcF === k}">${l} <small>${cnt(k)}</small></button>`).join('')}</div>
+    ${corps || `<div class="empty">${all.length ? 'Rien pour ce filtre.' : '<p>Rien à acheter pour l\'instant.</p><p>Cette liste regroupe tes achats, la liste de courses des recettes, les vins à racheter de la cave et les produits des chats bientôt épuisés.</p>'}</div>`}
+    ${items.length ? `<div class="foot" style="margin-top:18px"><button class="btn" id="acShare">${I_SHARE}Partager la liste</button></div>` : ''}`;
+  el.querySelectorAll('[data-sf]').forEach(b => b.onclick = () => { srcF = b.dataset.sf; render(); });
+  $('acDest').onchange = () => { lss('og-dest', $('acDest').value); $('acMag').hidden = $('acDest').value === 'cave'; };
+  $('acMag').hidden = $('acDest').value === 'cave';
+  $('acAdd').onsubmit = async e => { e.preventDefault(); const t = val('acTxt'); if (!t) return; try { await ajouterAchat(t, $('acDest').value, $('acMag').value || null); render(); $('acTxt') && $('acTxt').focus(); } catch (err) { fail(err); } };
+  bindAchats(el, all);
+  if ($('acShare')) $('acShare').onclick = () => partagerTexte('À acheter', [...new Set(items.map(x => x.g))]
+    .map(g => `${gNom(g)}\n${items.filter(x => x.g === g).map(x => `☐ ${x.q ? x.q + ' ' : ''}${x.nom}`).join('\n')}`).join('\n\n'));
+}
+function parseArticle(t) {
+  const m = t.match(/^(\d+(?:[.,]\d+)?)\s*(kg|g|l|cl|ml|btl|bouteilles?|x|×)?\s+(.+)$/i);
+  if (!m) return { nom: t, quantite: null, unite: null };
+  const u = (m[2] || '').toLowerCase();
+  return { nom: m[3].trim(), quantite: num(m[1]), unite: ['x', '×', ''].includes(u) ? null : u };
+}
+async function ajouterAchat(t, dest, mag, extra = {}) {
+  const a = parseArticle(t);
+  if (dest === 'recettes') { RC = [...RC, await ins('rec_courses', { nom: a.nom, quantite: a.quantite, unite: a.unite, magasin_id: mag })]; toast('Ajouté à la liste de courses des recettes'); }
+  else if (dest === 'cave') { CVA = [await ins('cave_achats', { libelle: a.nom, quantite: Math.max(1, Math.round(a.quantite || 1)) }), ...CVA]; toast('Ajouté aux vins à racheter de la cave'); }
+  else AC = [...AC, await ins('org_achats', { nom: a.nom, quantite: a.quantite, unite: a.unite, boutique_id: mag, ...extra })];
+  saveCache();
+}
+function trouve(key, all) { const [src, id] = key.split(':'); return (all || aAcheter()).find(x => x.src === src && x.id === id); }
+function bindAchats(el, all, retour) {
+  el.querySelectorAll('[data-ck]').forEach(b => b.onclick = e => { e.stopPropagation(); const x = trouve(b.dataset.ck, all); if (x) acheter(x, retour); });
+  el.querySelectorAll('[data-dl]').forEach(b => b.onclick = e => { e.stopPropagation(); const x = trouve(b.dataset.dl, all); if (x) retirer(x, retour); });
+  el.querySelectorAll('[data-it]').forEach(d => d.onclick = e => { if (e.target.closest('.cbox,.cdel,a')) return; const x = trouve(d.dataset.it, all); if (x) editerAchat(x, retour); });
+}
+// Cocher = acheté : met à jour l'app d'origine et garde une trace dans l'historique
+async function acheter(x, retour) {
+  const done = () => { saveCache(); if (retour) retour(); else { closeSheetSilencieux(); render(); } };
+  try {
+    if (x.src === 'org') {
+      AC = rep(AC, await upd('org_achats', x.id, { fait: true, fait_le: today() }));
+      const c = CA.find(y => y.achat_id === x.id && y.statut === 'idee'); if (c) CA = rep(CA, await upd('org_cadeaux', c.id, { statut: 'achete', prix: c.prix ?? x.raw.prix }));
+      toast(c ? 'Acheté · cadeau mis à jour' : 'Acheté'); done();
+    } else if (x.src === 'recettes') {
+      RC = rep(RC, await upd('rec_courses', x.id, { coche: true }));
+      AC = [...AC, await ins('org_achats', { nom: x.raw.nom, quantite: x.raw.quantite, unite: x.raw.unite, boutique_id: x.raw.magasin_id, fait: true, fait_le: today(), origine: 'recettes', origine_id: x.id })];
+      toast('Coché aussi dans les recettes'); done();
+    } else if (x.src === 'cave') recevoirVin(x, retour);
+    else achatChat(x, retour);
+  } catch (e) { fail(e); }
+}
+function closeSheetSilencieux() { if (!$('sheet').hidden) { sheetKey = null; $('sheet').hidden = true; $('sheet').innerHTML = ''; document.body.style.overflow = ''; } }
+function recevoirVin(x, retour) {
+  const a = x.raw, v = CVV.find(y => y.id === a.vin_id);
+  openSheet('Vin acheté', `<form class="f" id="fr"><p style="margin:0"><b>${esc(a.libelle)}</b>${a.caviste_id ? ' · ' + esc(cavNom(a.caviste_id)) : ''}</p>
+    ${v ? fld('Bouteilles à remettre en cave', `<input id="r_n" type="text" inputmode="numeric" value="${a.quantite || 1}">`, 'Le stock de la cave est mis à jour.') : '<p class="status">Ce vin n\'est pas (ou plus) dans la cave : l\'achat est simplement marqué comme reçu. Ajoute la bouteille dans l\'app cave si besoin.</p>'}
+    ${fld('Prix total (€)', inpNum('r_px', null, 'Facultatif, pour l\'historique'))}
+    <div class="foot"><a class="btn" href="${APPS.cave}" target="_blank" rel="noopener">Ouvrir la cave</a><span class="spacer"></span><button class="btn pri" type="submit">Marquer acheté</button></div></form>`, { back: retour || null });
+  $('fr').onsubmit = async e => {
+    e.preventDefault();
+    try {
+      const n = v ? Math.max(0, parseInt(val('r_n'), 10) || 0) : 0;
+      if (v && n) {
+        const m = await ins('cave_mouvements', { vin_id: v.id, date: today(), quantite: n, commentaire: a.caviste_id ? `Racheté chez ${cavNom(a.caviste_id)}` : 'Racheté' });
+        const r = await upd('cave_vins', v.id, { quantite: v.quantite + n, ...(a.caviste_id ? { caviste_id: a.caviste_id } : {}) });
+        CVV = rep(CVV, { ...v, quantite: r.quantite, caviste_id: r.caviste_id }); void m;
+      }
+      CVA = rep(CVA, await upd('cave_achats', a.id, { fait: true, fait_le: today() }));
+      AC = [...AC, await ins('org_achats', { nom: a.libelle, quantite: n || a.quantite, unite: 'btl', prix: nval('r_px'), fait: true, fait_le: today(), origine: 'cave', origine_id: a.id, note: a.caviste_id ? cavNom(a.caviste_id) : null })];
+      saveCache(); toast(n ? `${n} bouteille${n > 1 ? 's' : ''} remise${n > 1 ? 's' : ''} en cave` : 'Achat marqué comme reçu');
+      if (retour) retour(); else closeSheet();
+    } catch (err) { fail(err); }
+  };
+}
+function achatChat(x, retour) {
+  const p = x.raw, u = UNI[p.unite] || p.unite || '';
+  openSheet('Achat · ' + p.nom, `<form class="f" id="fc">
+    <div class="row2">${fld(`Quantité achetée (${u})`, inpNum('c_q', null))}${fld('Prix total (€)', inpNum('c_px', null, 'Facultatif'))}</div>
+    <p class="status">Stock estimé avant achat : ${fmtNum(stockEst(p))} ${esc(u)}. Le stock de Mes chats est mis à jour.</p><p class="err" id="c_err"></p>
+    <div class="foot"><a class="btn" href="${APPS.chats}" target="_blank" rel="noopener">Ouvrir Mes chats</a><span class="spacer"></span><button class="btn pri" type="submit">Ajouter au stock</button></div></form>`, { back: retour || null });
+  $('fc').onsubmit = async e => {
+    e.preventDefault(); const q = nval('c_q'), px = nval('c_px');
+    if (!q || q <= 0) { $('c_err').textContent = 'Indique la quantité achetée.'; return; }
+    try {
+      await ins('chat_mouvements', { produit_id: p.id, type: 'achat', quantite: q, prix_eur: px, date: today() });
+      PD = rep(PD, await upd('chat_produits', p.id, { stock_ref: +(stockEst(p) + q).toFixed(2), date_ref: today(), derniere_notif: null }));
+      AC = [...AC, await ins('org_achats', { nom: p.nom, quantite: q, unite: p.unite === 'kg' ? 'kg' : u, prix: px, fait: true, fait_le: today(), origine: 'chats', origine_id: p.id, note: p.fournisseur })];
+      saveCache(); toast('Stock des chats mis à jour'); if (retour) retour(); else closeSheet();
+    } catch (err) { $('c_err').textContent = err.message; }
+  };
+}
+async function retirer(x, retour) {
+  const table = { org: 'org_achats', recettes: 'rec_courses', cave: 'cave_achats' }[x.src];
+  const ou = { org: '', recettes: ' (et de la liste de courses des recettes)', cave: ' (et des vins à racheter de la cave)' }[x.src];
+  confirmer('Retirer l\'article', `Retirer « <b>${esc(x.nom)}</b> »${ou} ?`, 'Retirer', async () => {
+    await del(table, x.id);
+    if (x.src === 'org') AC = AC.filter(y => y.id !== x.id); else if (x.src === 'recettes') RC = RC.filter(y => y.id !== x.id); else CVA = CVA.filter(y => y.id !== x.id);
+    saveCache(); if (retour) retour(); else closeSheet();
+  }, retour || null);
+}
+function editerAchat(x, retour) {
+  if (x.src === 'org') return achatForm(x.raw, retour);
+  if (x.src === 'chats') return achatChat(x, retour);
+  if (x.src === 'recettes') {
+    const c = x.raw;
+    openSheet('Article des courses', `<form class="f" id="fe"><p class="status" style="margin:0">Article de la liste de courses des recettes : les changements y sont aussi visibles.</p>
+      ${fld('Article', inp('e_nom', c.nom, 'required'))}
+      <div class="row2">${fld('Quantité', inpNum('e_q', c.quantite))}${fld('Unité', inp('e_u', c.unite))}</div>
+      ${fld('Magasin', `<select id="e_m">${opts(MAG.map(m => [m.id, m.nom]), c.magasin_id || '', 'Sans magasin')}</select>`)}
+      ${fld('Note', inp('e_n', c.note))}
+      <div class="foot"><a class="btn" href="${APPS.recettes}" target="_blank" rel="noopener">Ouvrir les recettes</a><span class="spacer"></span><button class="btn pri" type="submit">Enregistrer</button></div></form>`, { back: retour || null });
+    $('fe').onsubmit = async e => { e.preventDefault(); try { RC = rep(RC, await upd('rec_courses', c.id, { nom: val('e_nom'), quantite: nval('e_q'), unite: val('e_u'), magasin_id: $('e_m').value || null, note: val('e_n') })); saveCache(); retour ? retour() : closeSheet(); } catch (err) { fail(err); } };
+    return;
+  }
+  const c = x.raw;
+  openSheet('Vin à racheter', `<form class="f" id="fe"><p class="status" style="margin:0">Ligne de la liste « à racheter » de la cave.</p>
+    ${fld('Vin', inp('e_nom', c.libelle, 'required'))}
+    <div class="row2">${fld('Bouteilles', `<input id="e_q" type="text" inputmode="numeric" value="${c.quantite || 1}">`)}${fld('Caviste', `<select id="e_cv">${opts(CVS.map(v => [v.id, v.nom]), c.caviste_id || '', '—')}</select>`)}</div>
+    ${fld('Note', inp('e_n', c.note))}
+    <div class="foot"><a class="btn" href="${APPS.cave}" target="_blank" rel="noopener">Ouvrir la cave</a><span class="spacer"></span><button class="btn pri" type="submit">Enregistrer</button></div></form>`, { back: retour || null });
+  $('fe').onsubmit = async e => { e.preventDefault(); try { CVA = rep(CVA, await upd('cave_achats', c.id, { libelle: val('e_nom'), quantite: Math.max(1, parseInt(val('e_q'), 10) || 1), caviste_id: $('e_cv').value || null, note: val('e_n') })); saveCache(); retour ? retour() : closeSheet(); } catch (err) { fail(err); } };
+}
+function achatForm(a, retour, defauts = {}) {
+  const n = !a; a = a || { ...defauts };
+  const cadeau = a.id && CA.find(c => c.achat_id === a.id);
+  openSheet(n ? 'Nouvel achat' : (a.fait ? 'Achat effectué' : 'À acheter'), `<form class="f" id="fo">
+    ${a.origine && a.origine !== 'org' ? `<p class="status" style="margin:0">Trace d'un achat venant de : ${SRC[a.origine] || a.origine}.</p>` : ''}
+    ${fld('Article', inp('o_nom', a.nom, 'required'))}
+    <div class="row3">${fld('Quantité', inpNum('o_q', a.quantite))}${fld('Unité', inp('o_u', a.unite))}${fld('Prix (€)', inpNum('o_px', a.prix))}</div>
+    <div class="row2">${fld('Boutique', `<select id="o_b">${opts(MAG.map(m => [m.id, m.nom]), a.boutique_id || '', '—')}</select>`)}
+      ${fld('Liste', `<select id="o_l">${opts(LI.filter(l => !l.archive || l.id === a.liste_id).map(l => [l.id, l.nom]), a.liste_id || '', '—')}</select>`)}</div>
+    ${fld('Lien', inp('o_lien', a.lien, 'type="url" inputmode="url" placeholder="https://"'))}
+    ${fld('Note', inp('o_n', a.note))}
+    <label class="check"><input type="checkbox" id="o_f"${a.fait ? ' checked' : ''}><span>Acheté</span></label>
+    <div class="row2" id="o_dF"${a.fait ? '' : ' hidden'}>${fld('Acheté le', `<input type="date" id="o_d" value="${esc(a.fait_le || today())}">`)}</div>
+    ${cadeau ? `<p class="status">🎁 Lié au cadeau : ${esc(cadeau.personne)} — ${esc(cadeau.objet)} (${esc(cadeau.occasion)} ${cadeau.annee || ''})</p>` : ''}
+    <div class="foot">${!n ? '<button class="btn danger" type="button" id="o_del">Supprimer</button><span class="spacer"></span>' : ''}<button class="btn pri" type="submit">${n ? 'Ajouter' : 'Enregistrer'}</button></div></form>`, { back: retour || null });
+  $('o_f').onchange = () => { $('o_dF').hidden = !$('o_f').checked; };
+  $('fo').onsubmit = async e => {
+    e.preventDefault(); const f = $('o_f').checked;
+    const row = { nom: val('o_nom'), quantite: nval('o_q'), unite: val('o_u'), prix: nval('o_px'), boutique_id: $('o_b').value || null, liste_id: $('o_l').value || null, lien: val('o_lien'), note: val('o_n'), fait: f, fait_le: f ? val('o_d') || today() : null };
+    try {
+      const r = n ? await ins('org_achats', row) : await upd('org_achats', a.id, row); AC = rep(AC, r);
+      if (cadeau && f && cadeau.statut === 'idee') CA = rep(CA, await upd('org_cadeaux', cadeau.id, { statut: 'achete', prix: cadeau.prix ?? row.prix }));
+      saveCache(); retour ? retour() : closeSheet();
+    } catch (err) { fail(err); }
+  };
+  if ($('o_del')) $('o_del').onclick = () => confirmer('Supprimer l\'achat', `Supprimer « <b>${esc(a.nom)}</b> » ?`, 'Supprimer', async () => {
+    await del('org_achats', a.id); AC = AC.filter(y => y.id !== a.id); saveCache(); retour ? retour() : closeSheet();
+  }, () => achatForm(a, retour));
+}
+
+/* listes */
+function renderListes(el) {
+  const act = LI.filter(l => !l.archive), arch = LI.filter(l => l.archive);
+  const card = l => { const it = AC.filter(a => a.liste_id === l.id), r = it.filter(a => !a.fait).length;
+    return `<button class="card vcard" data-li="${l.id}"><div class="vh"><span class="ve">📋</span><div style="flex:1;min-width:0"><h3>${esc(l.nom)}</h3>
+      <div class="vd">${esc([l.boutique_id && magNom(l.boutique_id), l.echeance && 'pour le ' + fmtDate(l.echeance)].filter(Boolean).join(' · ') || ' ')}</div></div></div>
+      <div class="vs"><span>${it.length ? (r ? plur(r, 'article') + ' à acheter' : 'tout est acheté') : 'vide'}</span>${it.some(a => a.prix) ? `<span>${eur(it.reduce((s, a) => s + (Number(a.prix) || 0), 0))}</span>` : ''}</div>
+      ${it.length ? `<div class="prog"><i style="width:${Math.round(100 * (it.length - r) / it.length)}%"></i></div>` : ''}</button>`; };
+  el.innerHTML = act.length ? `<div class="grid">${act.map(card).join('')}</div>` : '<div class="empty"><p>Crée des listes pour regrouper des achats : « Bricolage terrasse », « Rentrée », « Noël 2026 »…</p><button class="btn pri" id="lNew">Nouvelle liste</button></div>';
+  if (arch.length) el.innerHTML += `<h3 class="group">Archivées</h3><div class="grid">${arch.map(card).join('')}</div>`;
+  if ($('lNew')) $('lNew').onclick = () => listeForm();
+  el.querySelectorAll('[data-li]').forEach(b => b.onclick = () => openListe(b.dataset.li));
+}
+function openListe(id) {
+  const l = LI.find(x => x.id === id); if (!l) return closeSheet();
+  const it = AC.filter(a => a.liste_id === id), todo = it.filter(a => !a.fait), fait = it.filter(a => a.fait);
+  const total = it.reduce((s, a) => s + (Number(a.prix) || 0), 0);
+  const x = a => ({ src: 'org', id: a.id, nom: a.nom, q: qte(a.quantite, a.unite), g: null, info: [a.boutique_id && a.boutique_id !== l.boutique_id && magNom(a.boutique_id), a.note, a.prix != null && eur(a.prix)], raw: a });
+  const faitL = a => `<div class="co done" data-fo="${a.id}"><button class="cbox" data-un="${a.id}" aria-label="Décocher ${esc(a.nom)}">✓</button><div class="cbody"><div>${a.quantite != null ? `<b>${esc(qte(a.quantite, a.unite))}</b> ` : ''}${esc(a.nom)}</div><small>${esc([a.fait_le && 'le ' + fmtCourt(a.fait_le), a.prix != null && eur(a.prix)].filter(Boolean).join(' · '))}</small></div><span></span><span></span></div>`;
+  openSheet(l.nom, `${l.notes ? `<div class="note">${esc(l.notes)}</div>` : ''}
+    <div class="sum"><div class="fact"><span>Boutique</span><strong>${esc(magNom(l.boutique_id) || '—')}</strong></div><div class="fact"><span>À acheter</span><strong>${todo.length}</strong></div>${total ? `<div class="fact"><span>Total</span><strong>${eur(total)}</strong></div>` : ''}</div>
+    <form class="addco" id="lAdd"><input id="lTxt" placeholder="Ajouter un article" autocomplete="off" aria-label="Nouvel article"><button class="btn pri" type="submit" aria-label="Ajouter">+</button></form>
+    ${todo.length ? `<div class="colist">${todo.map(a => ligneAchat(x(a), { avecSrc: false })).join('')}</div>` : '<p class="mini">Rien à acheter dans cette liste.</p>'}
+    ${fait.length ? `<h3 class="group">Achetés</h3><div class="colist">${fait.map(faitL).join('')}</div>` : ''}
+    <div class="foot" style="margin-top:16px;justify-content:flex-start"><button class="btn" id="lDup">${I_COPY}Dupliquer</button><button class="btn" id="lArch">${l.archive ? 'Désarchiver' : 'Archiver'}</button>
+      <button class="btn" id="lShare">${I_SHARE}Partager</button><button class="btn danger" id="lDel">Supprimer</button></div>`,
+    { key: 'li:' + id, actions: `<button class="iconbtn" id="lEdit" aria-label="Modifier la liste">${I_EDIT}</button>` });
+  const back = () => openListe(id);
+  $('lAdd').onsubmit = async e => { e.preventDefault(); const t = val('lTxt'); if (!t) return; try { await ajouterAchat(t, 'org', null, { liste_id: id }); openListe(id); setTimeout(() => $('lTxt') && $('lTxt').focus(), 0); } catch (err) { fail(err); } };
+  bindAchats($('sheet'), todo.map(x), back);
+  document.querySelectorAll('[data-un]').forEach(b => b.onclick = async e => { e.stopPropagation(); try { AC = rep(AC, await upd('org_achats', b.dataset.un, { fait: false, fait_le: null })); saveCache(); openListe(id); } catch (err) { fail(err); } });
+  document.querySelectorAll('[data-fo]').forEach(d => d.onclick = e => { if (e.target.closest('.cbox')) return; achatForm(AC.find(a => a.id === d.dataset.fo), back); });
+  $('lEdit').onclick = () => listeForm(l);
+  $('lArch').onclick = async () => { try { LI = rep(LI, await upd('org_listes', id, { archive: !l.archive })); saveCache(); openListe(id); } catch (err) { fail(err); } };
+  $('lShare').onclick = () => partagerTexte(l.nom, `${l.nom}\n${todo.map(a => `☐ ${a.quantite != null ? qte(a.quantite, a.unite) + ' ' : ''}${a.nom}`).join('\n')}`);
+  $('lDup').onclick = () => {
+    openSheet('Dupliquer la liste', `<form class="f" id="fld">${fld('Nom de la nouvelle liste', inp('ld_nom', l.nom.replace(/\d{4}/, m => String(+m + 1)) + (/\d{4}/.test(l.nom) ? '' : ' (copie)'), 'required'))}
+      <p class="status">Les ${plur(it.length, 'article')} sont recopiés « à acheter », sans les prix.</p><div class="foot"><button class="btn pri" type="submit">Dupliquer</button></div></form>`, { back });
+    $('fld').onsubmit = async e => {
+      e.preventDefault();
+      try {
+        const nl = await ins('org_listes', { nom: val('ld_nom'), boutique_id: l.boutique_id, notes: l.notes }); LI = [nl, ...LI];
+        AC = [...AC, ...await insMany('org_achats', it.map(a => ({ liste_id: nl.id, nom: a.nom, quantite: a.quantite, unite: a.unite, boutique_id: a.boutique_id, lien: a.lien, note: a.note })))];
+        saveCache(); openListe(nl.id); toast('Liste dupliquée');
+      } catch (err) { fail(err); }
+    };
+  };
+  $('lDel').onclick = () => confirmer('Supprimer la liste', `Supprimer « <b>${esc(l.nom)}</b> » ? Les articles achetés restent dans l'historique ; les autres sont supprimés.`, 'Supprimer', async () => {
+    const ids = todo.map(a => a.id); if (ids.length) { const r = await sb.from('org_achats').delete().in('id', ids); if (r.error) throw r.error; }
+    await del('org_listes', id); LI = LI.filter(x => x.id !== id); AC = AC.filter(a => !ids.includes(a.id)).map(a => a.liste_id === id ? { ...a, liste_id: null } : a); saveCache(); closeSheet();
+  }, back);
+}
+function listeForm(l) {
+  const n = !l; l = l || {};
+  openSheet(n ? 'Nouvelle liste' : 'Modifier la liste', `<form class="f" id="fl">
+    ${fld('Nom', inp('l_nom', l.nom, 'required placeholder="ex. Bricolage terrasse"'))}
+    <div class="row2">${fld('Boutique', `<select id="l_b">${opts(MAG.map(m => [m.id, m.nom]), l.boutique_id || '', '—')}</select>`)}${fld('Pour le', `<input type="date" id="l_e" value="${esc(l.echeance || '')}">`)}</div>
+    ${fld('Notes', `<textarea id="l_n">${esc(l.notes || '')}</textarea>`)}
+    <div class="foot"><button class="btn pri" type="submit">${n ? 'Créer' : 'Enregistrer'}</button></div></form>`, { back: n ? null : () => openListe(l.id) });
+  $('fl').onsubmit = async e => {
+    e.preventDefault(); const row = { nom: val('l_nom'), boutique_id: $('l_b').value || null, echeance: val('l_e'), notes: val('l_n') };
+    try { const r = n ? await ins('org_listes', row) : await upd('org_listes', l.id, row); LI = n ? [r, ...LI] : rep(LI, r); saveCache(); achSub = 'listes'; openListe(r.id); } catch (err) { fail(err); }
+  };
+}
+
+/* boutiques (partagées avec les recettes) */
+function renderBoutiques(el) {
+  const stats = id => { const a = AC.filter(x => x.fait && x.boutique_id === id); return { n: a.length, t: a.reduce((s, x) => s + (Number(x.prix) || 0), 0) }; };
+  const row = m => { const s = stats(m.id), r = aAcheter().filter(x => x.g === m.id).length;
+    return `<div class="co ro" data-bq="${m.id}"><span style="font-size:20px">🏬</span><div class="cbody"><div><b>${esc(m.nom)}</b>${m.categorie ? ` <small style="display:inline">· ${esc(m.categorie)}</small>` : ''}</div>
+      <small>${esc([r && plur(r, 'article') + ' à acheter', s.n && plur(s.n, 'achat'), m.site && m.site.replace(/^https?:\/\/(www\.)?/, '')].filter(Boolean).join(' · ') || 'Aucun achat')}</small></div><span class="px">${s.t ? eur(s.t) : ''}</span></div>`; };
+  el.innerHTML = `<p class="mini" style="margin-top:0">Ces boutiques sont les mêmes que les magasins de la liste de courses des recettes.</p>
+    ${MAG.length ? `<div class="colist">${MAG.map(row).join('')}</div>` : '<div class="empty"><p>Aucune boutique.</p><button class="btn pri" id="bNew">Nouvelle boutique</button></div>'}
+    ${CVS.length ? `<h3 class="group">Cavistes (app cave)</h3><div class="colist">${CVS.map(c => `<div class="co ro"><span style="font-size:20px">🍷</span><div class="cbody"><div><b>${esc(c.nom)}</b></div><small>${esc([c.telephone, c.email].filter(Boolean).join(' · ') || ' ')}</small></div><a class="btn sm" href="${APPS.cave}" target="_blank" rel="noopener">Cave</a></div>`).join('')}</div>` : ''}`;
+  if ($('bNew')) $('bNew').onclick = () => boutiqueForm();
+  el.querySelectorAll('[data-bq]').forEach(d => d.onclick = () => boutiqueForm(MAG.find(m => m.id === d.dataset.bq)));
+}
+function boutiqueForm(m) {
+  const n = !m; m = m || {};
+  openSheet(n ? 'Nouvelle boutique' : m.nom, `<form class="f" id="fb">
+    ${fld('Nom', inp('b_nom', m.nom, 'required'))}
+    ${fld('Catégorie', inp('b_cat', m.categorie, 'list="dlCatB" placeholder="ex. Supermarché, Bricolage, Mode…"'))}${dlist('dlCatB', ['Supermarché', 'Bricolage', 'Mode', 'Électronique', 'Animalerie', 'Pharmacie', 'En ligne', 'Jardinerie', 'Maison'].concat(MAG.map(x => x.categorie)))}
+    ${fld('Site web', inp('b_site', m.site, 'type="url" inputmode="url" placeholder="https://"'))}
+    ${fld('Notes', `<textarea id="b_n">${esc(m.notes || '')}</textarea>`, 'Adresse, horaires, carte de fidélité…')}
+    <div class="foot">${!n ? '<button class="btn danger" type="button" id="b_del">Supprimer</button><span class="spacer"></span>' : ''}<button class="btn pri" type="submit">${n ? 'Créer' : 'Enregistrer'}</button></div></form>`);
+  $('fb').onsubmit = async e => {
+    e.preventDefault(); const row = { nom: val('b_nom'), categorie: val('b_cat'), site: val('b_site'), notes: val('b_n') };
+    try { MAG = rep(MAG, n ? await ins('rec_magasins', { ...row, ordre: MAG.length }) : await upd('rec_magasins', m.id, row)); saveCache(); closeSheet(); } catch (err) { fail(err); }
+  };
+  if ($('b_del')) $('b_del').onclick = () => confirmer('Supprimer la boutique', `Supprimer « <b>${esc(m.nom)}</b> » ? Elle disparaît aussi des magasins des recettes ; les articles restent, sans boutique.`, 'Supprimer', async () => {
+    await del('rec_magasins', m.id); MAG = MAG.filter(x => x.id !== m.id);
+    const nul = k => x => x[k] === m.id ? { ...x, [k]: null } : x; AC = AC.map(nul('boutique_id')); RC = RC.map(nul('magasin_id')); LI = LI.map(nul('boutique_id')); CA = CA.map(nul('boutique_id'));
+    saveCache(); closeSheet();
+  }, () => boutiqueForm(m));
+}
+
+/* historique */
+function renderHisto(el) {
+  const faits = AC.filter(a => a.fait && a.fait_le).sort((a, b) => b.fait_le.localeCompare(a.fait_le) || b.created_at.localeCompare(a.created_at));
+  const ans = uniq(faits.map(a => a.fait_le.slice(0, 4))).sort().reverse();
+  if (histAn && !ans.includes(histAn)) histAn = null;
+  const an = histAn || ans[0];
+  const q = norm(histQ);
+  const list = faits.filter(a => a.fait_le.startsWith(an || '') && (!q || norm([a.nom, a.note, magNom(a.boutique_id), listeNom(a.liste_id)].join(' ')).includes(q)));
+  const tot = list.reduce((s, a) => s + (Number(a.prix) || 0), 0);
+  let corps = '';
+  for (const mo of uniq(list.map(a => a.fait_le.slice(0, 7)))) {
+    const its = list.filter(a => a.fait_le.startsWith(mo)), t = its.reduce((s, a) => s + (Number(a.prix) || 0), 0);
+    corps += `<h3 class="group">${MOISL[+mo.slice(5) - 1]} ${mo.slice(0, 4)} <small>${plur(its.length, 'achat')}${t ? ' · ' + eur(t) : ''}</small></h3><div class="colist">${its.map(a => {
+      const cad = CA.find(c => c.achat_id === a.id);
+      return `<div class="co ro" data-hi="${a.id}"><span class="mini">${fmtCourt(a.fait_le)}</span><div class="cbody"><div>${a.quantite != null ? `<b>${esc(qte(a.quantite, a.unite))}</b> ` : ''}${esc(a.nom)}${a.origine && a.origine !== 'org' ? `<span class="src ${a.origine}">${SRC[a.origine] || a.origine}</span>` : ''}${cad ? '<span class="src cadeau">Cadeau</span>' : ''}</div>
+        <small>${esc([magNom(a.boutique_id), a.liste_id && '📋 ' + listeNom(a.liste_id), a.note].filter(Boolean).join(' · ') || ' ')}</small></div><span class="px">${eur(a.prix)}</span></div>`; }).join('')}</div>`;
+  }
+  el.innerHTML = `<div class="tools"><input class="search" id="hQ" type="search" placeholder="Rechercher un achat, une boutique…" value="${esc(histQ)}" aria-label="Rechercher"></div>
+    ${ans.length ? `<div class="chips">${ans.map(y => `<button class="chip" data-an="${y}" aria-pressed="${y === an}">${y}</button>`).join('')}</div>
+    <div class="sum"><div class="fact"><span>Achats ${an}</span><strong>${list.length}</strong></div><div class="fact"><span>Dépenses saisies</span><strong>${eur(tot) || '—'}</strong></div></div>` : ''}
+    ${corps || `<div class="empty">${faits.length ? 'Aucun achat trouvé.' : 'L\'historique se remplit dès que tu coches un achat (y compris ceux des recettes, de la cave et des chats).'}</div>`}`;
+  $('hQ').oninput = () => { histQ = $('hQ').value; const p = $('hQ').selectionStart; renderHisto(el); $('hQ').focus(); $('hQ').setSelectionRange(p, p); };
+  el.querySelectorAll('[data-an]').forEach(b => b.onclick = () => { histAn = b.dataset.an; renderHisto(el); });
+  el.querySelectorAll('[data-hi]').forEach(d => d.onclick = () => achatForm(AC.find(a => a.id === d.dataset.hi)));
+}
+
+/* ================= CADEAUX ================= */
+const OCC = { 'Noël': '🎄', 'Anniversaire': '🎂', 'Fête des mères': '💐', 'Fête des pères': '👔', 'Saint-Valentin': '❤️', 'Mariage': '💍', 'Naissance': '🍼', 'Pendaison de crémaillère': '🏡', 'Remerciement': '🙏' };
+const occE = o => OCC[o] || '🎁';
+const STAT = { idee: 'Idée', achete: 'Acheté', offert: 'Offert' };
+const personnes = () => uniq(CA.map(c => c.personne).concat(membres.map(m => m.prenom))).sort((a, b) => a.localeCompare(b, 'fr'));
+function ligneCadeau(c, { pers = true } = {}) {
+  const st = c.sens === 'recu' ? '<span class="st recu">Reçu</span>' : `<span class="st ${c.statut}">${STAT[c.statut]}</span>`;
+  const info = [c.sens === 'recu' ? 'de ' + c.personne : pers ? null : null, `${c.occasion}${c.annee ? ' ' + c.annee : ''}`, c.boutique_id && magNom(c.boutique_id), c.prix != null && eur(c.prix), c.note].filter(Boolean).join(' · ');
+  return `<div class="gift" data-ca="${c.id}"><span class="ge">${occE(c.occasion)}</span><div style="min-width:0"><div>${pers && c.sens !== 'recu' ? `<b>${esc(c.personne)}</b> — ` : ''}${esc(c.objet)}</div><small>${esc(info)}</small></div>${st}</div>`;
+}
+function renderCadeaux(el) {
+  const prep = CA.filter(c => c.sens === 'offert' && c.statut !== 'offert');
+  el.innerHTML = seg('cSeg', [['prep', `À préparer${prep.length ? ' (' + prep.length + ')' : ''}`], ['histo', 'Historique'], ['pers', 'Par personne']], cadSub) + '<div id="cBody"></div>';
+  bindSeg('cSeg', k => { cadSub = k; render(); });
+  const b = $('cBody');
+  const groupes = (list, cle, titre) => { let h = ''; for (const k of uniq(list.map(cle))) { const its = list.filter(c => cle(c) === k); h += `<h3 class="group">${titre(k, its)}</h3><div class="colist">${its.map(c => ligneCadeau(c)).join('')}</div>`; } return h; };
+  if (cadSub === 'prep') {
+    const tri = prep.slice().sort((a, b) => (a.annee || 0) - (b.annee || 0) || (a.date || '').localeCompare(b.date || '') || a.occasion.localeCompare(b.occasion, 'fr') || a.personne.localeCompare(b.personne, 'fr'));
+    b.innerHTML = tri.length ? groupes(tri, c => `${c.occasion} ${c.annee || ''}`.trim(), (k, its) => `${occE(its[0].occasion)} ${esc(k)} <small>${plur(its.filter(c => c.statut === 'idee').length, 'idée')} · ${plur(its.filter(c => c.statut === 'achete').length, 'acheté')}${its.some(c => c.prix) ? ' · ' + eur(its.reduce((s, c) => s + (Number(c.prix) || 0), 0)) : ''}</small>`)
+      : '<div class="empty"><p>Aucune idée de cadeau en cours.</p><p>Note ici les idées pour Noël, les anniversaires… puis passe-les en « acheté » et « offert » : tout reste dans l\'historique.</p></div>';
+  } else if (cadSub === 'histo') {
+    const ps = personnes().filter(p => CA.some(c => c.personne === p));
+    if (persF && !ps.includes(persF)) persF = null;
+    const list = CA.filter(c => !persF || c.personne === persF).sort((a, b) => (b.annee || 0) - (a.annee || 0) || (b.date || '').localeCompare(a.date || '') || a.occasion.localeCompare(b.occasion, 'fr'));
+    b.innerHTML = `<div class="chips"><button class="chip" data-pf="" aria-pressed="${!persF}">Tous</button>${ps.map(p => `<button class="chip" data-pf="${esc(p)}" aria-pressed="${persF === p}">${esc(p)} <small>${CA.filter(c => c.personne === p).length}</small></button>`).join('')}</div>`
+      + (list.length ? groupes(list, c => `${c.occasion} ${c.annee || ''}`.trim(), (k, its) => `${occE(its[0].occasion)} ${esc(k)} <small>${plur(its.length, 'cadeau')}</small>`) : '<div class="empty">Aucun cadeau enregistré.</div>');
+    b.querySelectorAll('[data-pf]').forEach(x => x.onclick = () => { persF = x.dataset.pf || null; render(); });
+  } else {
+    const ps = personnes().filter(p => CA.some(c => c.personne === p));
+    b.innerHTML = ps.length ? ps.map(p => {
+      const off = CA.filter(c => c.personne === p && c.sens === 'offert').sort((a, b) => (b.annee || 0) - (a.annee || 0)), rec = CA.filter(c => c.personne === p && c.sens === 'recu');
+      const tot = off.filter(c => c.statut !== 'idee').reduce((s, c) => s + (Number(c.prix) || 0), 0);
+      return `<h3 class="group">${esc(p)} <small>${plur(off.filter(c => c.statut !== 'idee').length, 'offert')}${rec.length ? ' · ' + plur(rec.length, 'reçu') : ''}${tot ? ' · ' + eur(tot) : ''}</small></h3><div class="colist">${off.concat(rec).slice(0, 6).map(c => ligneCadeau(c, { pers: false })).join('')}</div>`;
+    }).join('') : '<div class="empty">Aucun cadeau enregistré.</div>';
+  }
+  el.querySelectorAll('[data-ca]').forEach(d => d.onclick = () => cadeauForm(CA.find(c => c.id === d.dataset.ca)));
+}
+function cadeauForm(c, defauts = {}) {
+  const n = !c, mois = new Date().getMonth();
+  c = c || { sens: 'offert', statut: 'idee', occasion: mois >= 9 ? 'Noël' : 'Anniversaire', annee: annee(), personne: persF || '', ...defauts };
+  let sens = c.sens;
+  openSheet(n ? 'Nouveau cadeau' : 'Cadeau', `<form class="f" id="fg">
+    <div class="seg" id="g_sens" role="group"><button type="button" data-s="offert" aria-pressed="${sens === 'offert'}">🎁 À offrir / offert</button><button type="button" data-s="recu" aria-pressed="${sens === 'recu'}">📥 Reçu</button></div>
+    <div class="row2">${fld('<span id="g_pl">' + (sens === 'recu' ? 'De la part de' : 'Pour') + '</span>', inp('g_p', c.personne, 'required list="dlPers" autocomplete="off"'))}
+      ${fld('Occasion', inp('g_o', c.occasion, 'required list="dlOcc"'))}</div>${dlist('dlPers', personnes())}${dlist('dlOcc', Object.keys(OCC).concat(CA.map(x => x.occasion)))}
+    <div id="g_deja"></div>
+    ${fld('Cadeau', inp('g_obj', c.objet, 'required placeholder="ex. Sac à main"'))}
+    <div class="row3">${fld('Année', `<input id="g_an" type="text" inputmode="numeric" value="${c.annee || ''}">`)}${fld('Date', `<input type="date" id="g_d" value="${esc(c.date || '')}">`)}
+      <span id="g_stF">${fld('Statut', `<select id="g_st">${Object.entries(STAT).map(([k, l]) => `<option value="${k}"${k === c.statut ? ' selected' : ''}>${l}</option>`).join('')}</select>`)}</span></div>
+    <div class="row2">${fld('Prix (€)', inpNum('g_px', c.prix))}${fld('Boutique', `<select id="g_b">${opts(MAG.map(m => [m.id, m.nom]), c.boutique_id || '', '—')}</select>`)}</div>
+    ${fld('Lien', inp('g_l', c.lien, 'type="url" inputmode="url" placeholder="https://"'))}
+    ${fld('Note', `<textarea id="g_n" placeholder="Taille, couleur, où le trouver…">${esc(c.note || '')}</textarea>`)}
+    ${c.achat_id && AC.some(a => a.id === c.achat_id) ? `<p class="status">🛒 Dans les achats : ${AC.find(a => a.id === c.achat_id).fait ? 'acheté' : 'à acheter'}.</p>` : ''}
+    <div class="foot">${!n ? '<button class="btn danger" type="button" id="g_del">Supprimer</button><button class="btn" type="button" id="g_dup">Reprendre l\'an prochain</button><span class="spacer"></span>' : ''}
+      <button class="btn" type="button" id="g_ach"${c.achat_id || sens === 'recu' ? ' hidden' : ''}>🛒 Ajouter aux achats</button><button class="btn pri" type="submit">${n ? 'Ajouter' : 'Enregistrer'}</button></div></form>`);
+  const paintDeja = () => {
+    const p = norm($('g_p').value); if (!p) { $('g_deja').innerHTML = ''; return; }
+    const d = CA.filter(x => x.id !== c.id && norm(x.personne) === p && x.sens === 'offert' && x.statut !== 'idee').sort((a, b) => (b.annee || 0) - (a.annee || 0)).slice(0, 6);
+    $('g_deja').innerHTML = d.length && sens === 'offert' ? `<div class="deja"><b>Déjà offert à ${esc($('g_p').value)}</b><ul>${d.map(x => `<li>${esc(x.objet)} — ${esc(x.occasion)} ${x.annee || ''}</li>`).join('')}</ul></div>` : '';
+  };
+  const paintSens = () => { $('g_pl').textContent = sens === 'recu' ? 'De la part de' : 'Pour'; $('g_stF').hidden = sens === 'recu'; $('g_ach').hidden = !!c.achat_id || sens === 'recu'; paintDeja(); };
+  document.querySelectorAll('#g_sens button').forEach(b => b.onclick = () => { sens = b.dataset.s; document.querySelectorAll('#g_sens button').forEach(x => x.setAttribute('aria-pressed', x === b)); paintSens(); });
+  $('g_p').oninput = paintDeja; paintSens();
+  const lire = () => ({ sens, personne: val('g_p'), occasion: val('g_o') || 'Autre', objet: val('g_obj'), annee: parseInt(val('g_an'), 10) || null, date: val('g_d'),
+    statut: sens === 'recu' ? 'offert' : $('g_st').value, prix: nval('g_px'), boutique_id: $('g_b').value || null, lien: val('g_l'), note: val('g_n') });
+  const enregistrer = async row => { const r = n || !c.id ? await ins('org_cadeaux', row) : await upd('org_cadeaux', c.id, row); CA = rep(CA, r); c = r; return r; };
+  $('fg').onsubmit = async e => {
+    e.preventDefault();
+    try {
+      const r = await enregistrer(lire());
+      if (r.achat_id) { const a = AC.find(x => x.id === r.achat_id); if (a && !a.fait && r.statut !== 'idee') AC = rep(AC, await upd('org_achats', a.id, { fait: true, fait_le: today(), prix: a.prix ?? r.prix })); }
+      saveCache(); closeSheet();
+    } catch (err) { fail(err); }
+  };
+  $('g_ach').onclick = async () => {
+    if (!$('fg').reportValidity()) return;
+    try {
+      const r = await enregistrer(lire());
+      const a = await ins('org_achats', { nom: `Cadeau ${r.personne} : ${r.objet}`, prix: r.prix, boutique_id: r.boutique_id, lien: r.lien, note: `${r.occasion} ${r.annee || ''}`.trim() });
+      AC = [...AC, a]; CA = rep(CA, await upd('org_cadeaux', r.id, { achat_id: a.id })); saveCache(); closeSheet(); toast('Ajouté à la liste d\'achats');
+    } catch (err) { fail(err); }
+  };
+  if ($('g_dup')) $('g_dup').onclick = () => cadeauForm(null, { personne: c.personne, occasion: c.occasion, annee: (c.annee || annee()) + 1, objet: '', note: `Idée reprise de ${c.occasion} ${c.annee || ''} : ${c.objet}` });
+  if ($('g_del')) $('g_del').onclick = () => confirmer('Supprimer le cadeau', `Supprimer « <b>${esc(c.objet)}</b> » (${esc(c.personne)}) ?`, 'Supprimer', async () => { await del('org_cadeaux', c.id); CA = CA.filter(x => x.id !== c.id); saveCache(); closeSheet(); }, () => cadeauForm(c));
+}
+
+/* ================= ONGLETS PERSONNALISÉS ================= */
+function renderListe(el, o) {
+  const E = EL.filter(e => e.onglet_id === o.id), mf = !!masquerFaits[o.id];
+  const vis = E.filter(e => !mf || !e.fait);
+  const groupes = uniq(E.map(e => e.groupe)).sort((a, b) => a.localeCompare(b, 'fr'));
+  const ligne = x => `<div class="co${x.fait ? ' done' : ''}" data-el="${x.id}"><button class="cbox" data-ek="${x.id}" aria-label="${x.fait ? 'Décocher' : 'Cocher'} ${esc(x.titre)}">${x.fait ? '✓' : ''}</button>
+    <div class="cbody"><div>${esc(x.titre)}</div>${x.date || x.montant != null || x.note || x.lien ? `<small>${esc([x.date && fmtDate(x.date), x.montant != null && eur(x.montant), x.note].filter(Boolean).join(' · '))}${x.lien ? ' · 🔗' : ''}</small>` : ''}</div>
+    <span></span><button class="cdel" data-ed="${x.id}" aria-label="Supprimer ${esc(x.titre)}">✕</button></div>`;
+  let corps = '';
+  for (const g of [...groupes, null]) {
+    const its = vis.filter(e => (e.groupe || null) === g).sort((a, b) => a.fait - b.fait || (a.date || '9').localeCompare(b.date || '9') || a.ordre - b.ordre);
+    if (its.length) corps += `${groupes.length ? `<h3 class="group">${esc(g || 'Divers')} <small>${its.filter(e => !e.fait).length}/${its.length}</small></h3>` : ''}<div class="colist">${its.map(ligne).join('')}</div>`;
+  }
+  const nf = E.filter(e => e.fait).length;
+  el.innerHTML = `<form class="addco" id="eAdd"><input id="eTxt" placeholder="Ajouter dans ${esc(o.nom)}" autocomplete="off" aria-label="Nouvel élément">
+      <input id="eGrp" list="dlGrp" placeholder="Rubrique" style="max-width:160px;flex:0 1 160px" aria-label="Rubrique" value="${esc(lsg('og-grp-' + o.id, ''))}">${dlist('dlGrp', groupes)}
+      <button class="btn pri" type="submit" aria-label="Ajouter">+</button></form>
+    ${corps || `<div class="empty">${E.length ? 'Tout est fait 🎉' : `Onglet vide. Ajoute des éléments ci-dessus ; regroupe-les par rubrique si besoin.`}</div>`}
+    ${E.length ? `<div class="foot" style="margin-top:16px">${nf ? `<button class="btn" id="eMf">${mf ? 'Afficher' : 'Masquer'} les faits (${nf})</button><button class="btn" id="eReset">Tout décocher</button>` : ''}<button class="btn" id="eShare">${I_SHARE}Partager</button></div>` : ''}`;
+  $('eAdd').onsubmit = async e => {
+    e.preventDefault(); const t = val('eTxt'); if (!t) return; const g = val('eGrp'); lss('og-grp-' + o.id, g || '');
+    try { EL = [...EL, await ins('org_elements', { onglet_id: o.id, titre: t, groupe: g, ordre: E.length })]; saveCache(); render(); $('eTxt').focus(); } catch (err) { fail(err); }
+  };
+  el.querySelectorAll('[data-ek]').forEach(b => b.onclick = async e => { e.stopPropagation(); const x = EL.find(y => y.id === b.dataset.ek); try { EL = rep(EL, await upd('org_elements', x.id, { fait: !x.fait, fait_le: x.fait ? null : today() })); saveCache(); render(); } catch (err) { fail(err); } });
+  el.querySelectorAll('[data-ed]').forEach(b => b.onclick = async e => { e.stopPropagation(); try { await del('org_elements', b.dataset.ed); EL = EL.filter(y => y.id !== b.dataset.ed); saveCache(); render(); } catch (err) { fail(err); } });
+  el.querySelectorAll('[data-el]').forEach(d => d.onclick = e => { if (e.target.closest('.cbox,.cdel')) return; elementForm(o, EL.find(y => y.id === d.dataset.el)); });
+  if ($('eMf')) $('eMf').onclick = () => { masquerFaits[o.id] = !mf; lss('og-mf', masquerFaits); render(); };
+  if ($('eReset')) $('eReset').onclick = async () => { const { error } = await sb.from('org_elements').update({ fait: false, fait_le: null }).eq('onglet_id', o.id); if (error) return fail(error); EL = EL.map(x => x.onglet_id === o.id ? { ...x, fait: false, fait_le: null } : x); saveCache(); render(); };
+  if ($('eShare')) $('eShare').onclick = () => partagerTexte(o.nom, [...groupes, null].map(g => { const its = E.filter(e => (e.groupe || null) === g); return its.length ? `${groupes.length ? (g || 'Divers') + '\n' : ''}${its.map(e => `${e.fait ? '☑' : '☐'} ${e.titre}`).join('\n')}` : ''; }).filter(Boolean).join('\n\n'));
+}
+function elementForm(o, x) {
+  openSheet(o.nom, `<form class="f" id="fe">
+    ${fld('Élément', inp('e_t', x.titre, 'required'))}
+    <div class="row2">${fld('Rubrique', inp('e_g', x.groupe, 'list="dlGrp2"'))}${fld('Date', `<input type="date" id="e_d" value="${esc(x.date || '')}">`)}</div>${dlist('dlGrp2', EL.filter(e => e.onglet_id === o.id).map(e => e.groupe))}
+    <div class="row2">${fld('Montant (€)', inpNum('e_m', x.montant))}${fld('Lien', inp('e_l', x.lien, 'type="url" inputmode="url"'))}</div>
+    ${x.lien ? `<p style="margin:0">${lnk(x.lien)}</p>` : ''}
+    ${fld('Note', `<textarea id="e_n">${esc(x.note || '')}</textarea>`)}
+    <label class="check"><input type="checkbox" id="e_f"${x.fait ? ' checked' : ''}><span>Fait</span></label>
+    <div class="foot"><button class="btn pri" type="submit">Enregistrer</button></div></form>`);
+  $('fe').onsubmit = async e => {
+    e.preventDefault(); const f = $('e_f').checked;
+    try { EL = rep(EL, await upd('org_elements', x.id, { titre: val('e_t'), groupe: val('e_g'), date: val('e_d'), montant: nval('e_m'), lien: val('e_l'), note: val('e_n'), fait: f, fait_le: f ? x.fait_le || today() : null })); saveCache(); closeSheet(); } catch (err) { fail(err); }
+  };
+}
+
+/* ================= RÉGLAGES ================= */
+const TYPES = { voyages: 'Voyages', achats: 'Achats', cadeaux: 'Cadeaux', liste: 'Liste libre' };
+function openSettings() {
+  const moi = membres.find(m => m.user_id === me.id) || {};
+  const ons = ON.slice().sort((a, b) => a.ordre - b.ordre);
+  openSheet('Réglages', `
+    <div class="box"><h3>Onglets</h3><p>Renomme, change l'icône (un emoji), masque ou réordonne. Les onglets « Liste libre » servent à tout le reste : bricolage, idées de sorties, entretien de la maison…</p>
+      ${ons.map((o, i) => `<div class="tabrow" data-on="${o.id}"><input class="em" data-k="icone" value="${esc(o.icone || '')}" aria-label="Icône de ${esc(o.nom)}" maxlength="4">
+        <input data-k="nom" value="${esc(o.nom)}" aria-label="Nom de l'onglet" title="${TYPES[o.type]}">
+        <label title="Visible"><input type="checkbox" data-k="visible"${o.visible ? ' checked' : ''}> vu</label>
+        <span><button class="iconbtn" data-up="${o.id}" aria-label="Monter"${i ? '' : ' disabled'}>↑</button><button class="iconbtn" data-dn="${o.id}" aria-label="Descendre"${i < ons.length - 1 ? '' : ' disabled'}>↓</button></span>
+        ${o.type === 'liste' ? `<span><button class="iconbtn" data-od="${o.id}" aria-label="Dupliquer ${esc(o.nom)}" title="Dupliquer">⧉</button><button class="iconbtn" data-ox="${o.id}" aria-label="Supprimer ${esc(o.nom)}" title="Supprimer">🗑</button></span>` : '<span class="mini">' + TYPES[o.type] + '</span>'}</div>`).join('')}
+      <form class="addco" id="oNew" style="margin-top:10px"><input id="oIc" class="em" style="max-width:64px;text-align:center" placeholder="📋" maxlength="4" aria-label="Icône"><input id="oNom" placeholder="Nouvel onglet (ex. Bricolage)" aria-label="Nom du nouvel onglet">
+        <select id="oType" aria-label="Type">${['liste', 'voyages', 'achats', 'cadeaux'].filter(t => t === 'liste' || !ON.some(o => o.type === t)).map(t => `<option value="${t}">${TYPES[t]}</option>`).join('')}</select><button class="btn pri" type="submit">Ajouter</button></form></div>
+    <div class="box"><h3>Applications reliées</h3><p>Les achats lisent et mettent à jour la liste de courses et les magasins des recettes, les vins à racheter de la cave et les stocks de Mes chats.</p>
+      <div class="foot" style="justify-content:flex-start"><a class="btn" href="${APPS.cave}" target="_blank" rel="noopener">🍷 Cave</a><a class="btn" href="${APPS.recettes}" target="_blank" rel="noopener">🍳 Recettes</a><a class="btn" href="${APPS.chats}" target="_blank" rel="noopener">🐈 Mes chats</a></div></div>
+    <div class="box"><h3>Foyer : ${esc(foyer.nom)}</h3>
+      <p>Membres : ${membres.map(m => esc(m.prenom || 'Sans prénom') + (m.user_id === me.id ? ' (vous)' : '')).join(', ')}</p>
+      <p>Même foyer que la cave, les recettes et Mes chats. Pour inviter quelqu'un : il se connecte (ou crée son compte), choisit « Rejoindre avec un code » et saisit :</p>
+      <div class="code">${esc(foyer.code)}</div></div>
+    <div class="box"><h3>Mon compte</h3>
+      <label class="field"><span>Mon prénom</span><input id="mPrenom" value="${esc(moi.prenom)}"></label>
+      <p style="margin-top:10px">${esc(me.email)}</p>
+      <div class="foot" style="justify-content:flex-start"><button class="btn danger" id="logout">Se déconnecter</button></div></div>`, { key: 'set' });
+  document.querySelectorAll('[data-on] input').forEach(i => i.onchange = async () => {
+    const id = i.closest('[data-on]').dataset.on, k = i.dataset.k, v = k === 'visible' ? i.checked : i.value.trim() || null;
+    if (k === 'nom' && !v) { i.value = ON.find(o => o.id === id).nom; return; }
+    try { ON = rep(ON, await upd('org_onglets', id, { [k]: v })); saveCache(); paintNav(); } catch (e) { fail(e); }
+  });
+  const bouger = async (id, d) => {
+    const l = ON.slice().sort((a, b) => a.ordre - b.ordre), i = l.findIndex(o => o.id === id), j = i + d; if (j < 0 || j >= l.length) return;
+    [l[i], l[j]] = [l[j], l[i]];
+    try { for (let k = 0; k < l.length; k++) if (l[k].ordre !== k) ON = rep(ON, await upd('org_onglets', l[k].id, { ordre: k })); saveCache(); paintNav(); openSettings(); } catch (e) { fail(e); }
+  };
+  document.querySelectorAll('[data-up]').forEach(b => b.onclick = () => bouger(b.dataset.up, -1));
+  document.querySelectorAll('[data-dn]').forEach(b => b.onclick = () => bouger(b.dataset.dn, 1));
+  document.querySelectorAll('[data-ox]').forEach(b => b.onclick = () => { const o = ON.find(x => x.id === b.dataset.ox);
+    confirmer('Supprimer l\'onglet', `Supprimer l'onglet « <b>${esc(o.nom)}</b> » et ses ${plur(EL.filter(e => e.onglet_id === o.id).length, 'élément')} ?`, 'Supprimer', async () => {
+      await del('org_onglets', o.id); ON = ON.filter(x => x.id !== o.id); EL = EL.filter(e => e.onglet_id !== o.id); saveCache(); openSettings(); paintNav();
+    }, openSettings); });
+  document.querySelectorAll('[data-od]').forEach(b => b.onclick = async () => { const o = ON.find(x => x.id === b.dataset.od);
+    try { const no = await ins('org_onglets', { nom: o.nom + ' (copie)', icone: o.icone, type: 'liste', ordre: ON.length }); ON = [...ON, no];
+      EL = [...EL, ...await insMany('org_elements', EL.filter(e => e.onglet_id === o.id).map(e => ({ onglet_id: no.id, titre: e.titre, groupe: e.groupe, note: e.note, montant: e.montant, lien: e.lien, ordre: e.ordre })))];
+      saveCache(); openSettings(); paintNav(); toast('Onglet dupliqué (éléments décochés)'); } catch (e) { fail(e); } });
+  $('oNew').onsubmit = async e => {
+    e.preventDefault(); const t = $('oType').value, nom = val('oNom') || (t !== 'liste' ? TYPES[t] : null); if (!nom) return;
+    try { const no = await ins('org_onglets', { nom, icone: val('oIc') || { liste: '📋', voyages: '✈️', achats: '🛒', cadeaux: '🎁' }[t], type: t, ordre: ON.length }); ON = [...ON, no]; view = no.id; lss('og-view', view); saveCache(); closeSheet(); }
+    catch (err) { fail(err); }
+  };
+  $('mPrenom').onchange = async () => { const v = $('mPrenom').value.trim() || null; const { error } = await sb.from('foyer_membres').update({ prenom: v }).eq('foyer_id', foyer.id).eq('user_id', me.id); if (error) return fail(error); membres = membres.map(m => m.user_id === me.id ? { ...m, prenom: v } : m); saveCache(); };
+  $('logout').onclick = async () => { await sb.auth.signOut(); localStorage.removeItem(CACHE); location.reload(); };
+}
+
+/* ---------- foyer ---------- */
+let onbMode = 'creer';
+document.querySelectorAll('#onbForm .seg button').forEach(b => b.onclick = () => {
+  onbMode = b.dataset.o; document.querySelectorAll('#onbForm .seg button').forEach(x => x.setAttribute('aria-pressed', x === b));
+  $('onbNomF').hidden = onbMode !== 'creer'; $('onbCodeF').hidden = onbMode === 'creer';
+});
+$('onbOut').onclick = async () => { await sb.auth.signOut(); location.reload(); };
+$('onbForm').onsubmit = async e => {
+  e.preventDefault(); $('onbErr').textContent = ''; $('onbGo').disabled = true;
+  try {
+    const prenom = $('onbPrenom').value.trim();
+    const r = onbMode === 'creer' ? await sb.rpc('creer_foyer', { p_nom: $('onbNom').value.trim(), p_prenom: prenom })
+      : await sb.rpc('rejoindre_foyer', { p_code: $('onbCode').value.trim(), p_prenom: prenom });
+    if (r.error) throw r.error;
+    await enter();
+  } catch (err) { $('onbErr').textContent = /Code inconnu/.test(err.message) ? 'Code inconnu : vérifiez-le auprès du membre qui vous invite.' : err.message; }
+  finally { $('onbGo').disabled = false; }
+};
+async function enter() {
+  const { data, error } = await sb.from('foyers').select('*').limit(1);
+  if (error) { if (foyer) return showApp(); toast('Pas de réseau'); return; }
+  if (!data.length) { $('auth').hidden = true; $('app').hidden = true; $('nav').hidden = true; $('onb').hidden = false; return; }
+  foyer = data[0]; showApp(); await load();
+}
+function showApp() { $('auth').hidden = true; $('onb').hidden = true; $('app').hidden = false; $('nav').hidden = false; render(); }
+
+/* ---------- connexion ---------- */
+let mode = 'login';
+function paintMode() {
+  const L = { login: ['Mon organiseur', 'Se connecter', 'Créer un compte', true], signup: ['Créer un compte', 'Créer le compte', "J'ai déjà un compte", false],
+    reset: ['Mot de passe oublié', 'Envoyer le lien', 'Retour', false], newpw: ['Nouveau mot de passe', 'Enregistrer', '', false] }[mode];
+  $('authTitle').textContent = L[0]; $('authGo').textContent = L[1]; $('authAlt').textContent = L[2]; $('authAlt').hidden = !L[2];
+  $('authForgot').hidden = !L[3]; $('authEmailF').hidden = mode === 'newpw'; $('authPwF').hidden = mode === 'reset';
+  $('authPw').autocomplete = mode === 'login' ? 'current-password' : 'new-password';
+}
+function showLogin(m) { $('app').hidden = true; $('nav').hidden = true; $('onb').hidden = true; $('auth').hidden = false; $('authErr').textContent = m || ''; paintMode(); }
+$('authAlt').onclick = () => { mode = mode === 'login' ? 'signup' : 'login'; $('authErr').textContent = ''; paintMode(); };
+$('authForgot').onclick = () => { mode = 'reset'; $('authErr').textContent = ''; paintMode(); };
+$('authForm').onsubmit = async e => {
+  e.preventDefault();
+  const email = $('authEmail').value.trim().toLowerCase(), pw = $('authPw').value, err = $('authErr'), go = $('authGo');
+  err.textContent = ''; go.disabled = true;
+  try {
+    const back = location.origin + location.pathname;
+    if (mode === 'login') { const { data, error } = await sb.auth.signInWithPassword({ email, password: pw }); if (error) throw error; if (data.session) start(data.session); }
+    else if (mode === 'signup') {
+      if (pw.length < 8) throw new Error("Choisissez un mot de passe d'au moins 8 caractères.");
+      const { data, error } = await sb.auth.signUp({ email, password: pw, options: { emailRedirectTo: back } }); if (error) throw error;
+      if (data.session) start(data.session);
+      else { mode = 'login'; paintMode(); err.textContent = 'Compte créé. Confirmez via le lien reçu par e-mail, puis connectez-vous.'; }
+    } else if (mode === 'reset') {
+      const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: back }); if (error) throw error;
+      mode = 'login'; paintMode(); err.textContent = 'E-mail envoyé. Suivez le lien pour choisir un nouveau mot de passe.';
+    } else if (mode === 'newpw') {
+      if (pw.length < 8) throw new Error('Au moins 8 caractères.');
+      const { error } = await sb.auth.updateUser({ password: pw }); if (error) throw error;
+      mode = 'login'; const { data } = await sb.auth.getSession(); if (data.session) start(data.session);
+    }
+  } catch (e2) {
+    const m = e2 && e2.message || '';
+    err.textContent = /invalid login/i.test(m) ? 'E-mail ou mot de passe incorrect.' : /not confirmed/i.test(m) ? 'Adresse pas encore confirmée : ouvrez le lien reçu par e-mail.'
+      : /already registered/i.test(m) ? 'Ce compte existe déjà : connectez-vous.' : /rate limit/i.test(m) ? 'Trop de tentatives, réessayez dans quelques minutes.'
+      : /fetch|network/i.test(m) ? 'Pas de réseau.' : (m || 'Erreur inattendue.');
+  } finally { go.disabled = false; }
+};
+function start(session) {
+  if (me && me.id === session.user.id) return;
+  me = session.user;
+  const c = lsg(CACHE, null);
+  if (c && c.uid === me.id && c.foyer) { ({ foyer, membres = [], ON = [], VY = [], VT = [], SA = [], AF = [], LI = [], AC = [], CA = [], EL = [], MAG = [], RC = [], CVA = [], CVV = [], CVS = [], PD = [] } = c); showApp(); }
+  enter();
+}
+// au retour dans l'app, on relit tout (les autres apps ont pu changer la liste de courses, la cave ou les stocks)
+document.addEventListener('visibilitychange', () => { if (!document.hidden && me && foyer && $('sheet').hidden) load(); });
+sb.auth.onAuthStateChange((ev, session) => {
+  if (ev === 'PASSWORD_RECOVERY') { mode = 'newpw'; showLogin('Choisissez votre nouveau mot de passe.'); return; }
+  if (ev === 'SIGNED_IN' && session) start(session);
+});
+sb.auth.getSession().then(({ data }) => { if (data.session) start(data.session); else if (mode !== 'newpw') showLogin(); });
+
+$('acctBtn').onclick = openSettings;
+if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+})();
