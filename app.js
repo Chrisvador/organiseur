@@ -264,12 +264,14 @@ function prepPlongeeForm(v, pid) {
   const pv = pvOf(v), x = pv && pvPrep(pv.data).find(y => y.id === pid); if (!x) return openVoyage(v.id);
   openSheet('Préparatif du carnet', `<form class="f" id="fpp"><p class="status" style="margin:0">🤿 Ligne du carnet de plongée : modifiée aussi dans le carnet.</p>
     ${fld('Intitulé', inp('pp_l', x.label, 'required maxlength="80"'))}
+    ${fld('À faire avant le', `<input type="date" id="pp_e" value="${esc(x.echeance || '')}">`, 'Facultatif')}
     ${fld('Note', inp('pp_n', x.note, 'maxlength="300"'))}
     <label class="check"><input type="checkbox" id="pp_ok"${x.ok ? ' checked' : ''}><span>Fait</span></label>
     <div class="foot"><a class="btn" href="${esc(lienPlongee(pv))}" target="_blank" rel="noopener">Ouvrir le carnet</a><span class="spacer"></span><button class="btn pri" type="submit">Enregistrer</button></div></form>`, { back: () => openVoyage(v.id) });
   $('fpp').onsubmit = async e => {
     e.preventDefault(); const label = val('pp_l'), note = val('pp_n') || '', ok = $('pp_ok').checked;
-    try { await pvSave(pv, d => ({ ...d, prep: pvPrep(d).map(y => y.id === pid ? { ...y, label, note, ok } : y) })); openVoyage(v.id); } catch (err) { fail(err); }
+    const echeance = val('pp_e');
+    try { await pvSave(pv, d => ({ ...d, prep: pvPrep(d).map(y => { if (y.id !== pid) return y; const z = { ...y, label, note, ok }; if (echeance) z.echeance = echeance; else delete z.echeance; return z; }) })); openVoyage(v.id); } catch (err) { fail(err); }
   };
 }
 let lienTraite = false;
@@ -286,9 +288,28 @@ function renderVoyages(el) {
   const avenir = VY.filter(v => !v.modele && !passe(v)).sort((a, b) => (a.date_debut || '9999').localeCompare(b.date_debut || '9999'));
   const passes = VY.filter(passe).sort((a, b) => (b.date_debut || '').localeCompare(a.date_debut || ''));
   const modeles = VY.filter(v => v.modele).sort(by('nom'));
+  const afaire = avenir.flatMap(tachesU).filter(u => !u.fait);
+  if (voySub === 'afaire') {
+    el.innerHTML = seg('vSeg', [['afaire', `À faire (${afaire.length})`], ['avenir', `À venir (${avenir.length})`], ['passes', `Passés (${passes.length})`], ['modeles', `Modèles (${modeles.length})`]], voySub)
+      + (afaire.length ? `<p class="mini" style="margin-top:0">Toutes les choses à faire des voyages à venir, de la plus urgente à la moins pressée. Coche directement ici.</p>${parDate(afaire, u => ligneU(u, { voyageNom: avenir.length > 1, global: true }), { faits: false })}`
+        : '<div class="empty">Rien à faire pour les voyages à venir.</div>');
+    bindSeg('vSeg', k => { voySub = k; render(); });
+    el.querySelectorAll('[data-tk],[data-ppk]').forEach(b => b.onclick = async e => {
+      e.stopPropagation(); const row = b.closest('.co'), vid = (row.dataset.vo) || (afaire.find(u => u.id === (b.dataset.tk || b.dataset.ppk)) || {}).v.id, v = voyage(vid);
+      try {
+        if (b.dataset.tk) { const x = VT.find(y => y.id === b.dataset.tk); VT = rep(VT, await upd('org_voyage_taches', x.id, { fait: !x.fait, fait_le: x.fait ? null : today() })); }
+        else await pvSave(pvOf(v), d => ({ ...d, prep: pvPrep(d).map(y => y.id === b.dataset.ppk ? { ...y, ok: !y.ok } : y) }));
+        saveCache(); render(); toast('Fait');
+      } catch (err) { fail(err); }
+    });
+    el.querySelectorAll('.co').forEach(d => d.onclick = e => { if (e.target.closest('.cbox')) return;
+      const id = d.dataset.ta || d.dataset.pp, u = afaire.find(y => y.id === id); if (!u) return;
+      voyTab = 'prep'; if (u.src === 'org') { openVoyage(u.v.id, 'prep'); tacheForm(u.v, u.x); } else { openVoyage(u.v.id, 'prep'); prepPlongeeForm(u.v, u.id); } });
+    return;
+  }
   const list = { avenir, passes, modeles }[voySub];
   const libres = PV.filter(p => !pvLie(p)), libresAV = libres.filter(pvAVenir);
-  el.innerHTML = seg('vSeg', [['avenir', `À venir (${avenir.length})`], ['passes', `Passés (${passes.length})`], ['modeles', `Modèles (${modeles.length})`]], voySub)
+  el.innerHTML = seg('vSeg', [['afaire', `À faire (${afaire.length})`], ['avenir', `À venir (${avenir.length})`], ['passes', `Passés (${passes.length})`], ['modeles', `Modèles (${modeles.length})`]], voySub)
     + (voySub !== 'modeles' && libres.length ? `<div class="hint" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px"><span style="flex:1;min-width:200px">🤿 ${libresAV.length
         ? `<b>${plur(libresAV.length, 'voyage')} à venir</b> du carnet de plongée ${libresAV.length > 1 ? 'ne sont' : "n'est"} pas encore ici${libresAV.length < 4 ? ' : ' + esc(libresAV.map(p => p.data.nom).join(', ')) : ''}.`
         : `${plur(libres.length, 'voyage passé', 'voyages passés')} du carnet de plongée ${libres.length > 1 ? 'peuvent' : 'peut'} être importé${libres.length > 1 ? 's' : ''}.`}</span><button class="btn sm" id="vImpP">Importer</button></div>` : '')
@@ -372,7 +393,36 @@ async function copierVoyage(srcId, destId, { prep = true, bag = true, sacIds = n
   }
 }
 
-let voyTab = 'prep';
+let voyTab = 'prep', prepVue = lsg('og-prepvue', 'cat');
+// toutes les choses à faire d'un voyage, sous une même forme (organiseur + préparatifs du carnet de plongée)
+function tachesU(v) {
+  const pv = pvOf(v);
+  return [...taches(v.id).map(x => ({ src: 'org', id: x.id, titre: x.titre, cat: CAT_T[x.categorie] ? x.categorie : 'autre', echeance: x.echeance, fait: x.fait, x, v })),
+    ...(pv ? pvPrep(pv.data).map(x => ({ src: 'pl', id: x.id, titre: x.label, cat: 'plongee', echeance: x.echeance || null, fait: !!x.ok, x, v })) : [])];
+}
+const catLib = k => k === 'plongee' ? '🤿 Carnet de plongée' : CAT_T[k] || CAT_T.autre;
+// regroupe par échéance : en retard, aujourd'hui, 7 jours, puis par mois ; sans date ; faits
+function parDate(items, ligne, { faits = true } = {}) {
+  const t = today(), j7 = new Date(Date.now() + 7 * 864e5).toLocaleDateString('sv-SE');
+  const cle = u => u.fait ? 'z-fait' : !u.echeance ? 'y-sans' : u.echeance < t ? 'a-retard' : u.echeance === t ? 'b-jour' : u.echeance <= j7 ? 'c-sem' : 'd-' + u.echeance.slice(0, 7);
+  const lib = k => ({ 'a-retard': '⚠︎ En retard', 'b-jour': "Aujourd'hui", 'c-sem': '7 prochains jours', 'y-sans': 'Sans date', 'z-fait': '✓ Fait' })[k] || (MOISL[+k.slice(7) - 1] + ' ' + k.slice(2, 6));
+  const list = items.filter(u => faits || !u.fait).sort((a, b) => cle(a).localeCompare(cle(b)) || (a.echeance || '').localeCompare(b.echeance || '') || a.titre.localeCompare(b.titre, 'fr'));
+  let h = '';
+  for (const k of uniq(list.map(cle))) { const its = list.filter(u => cle(u) === k);
+    h += `<h3 class="group"${k === 'a-retard' ? ' style="color:var(--red)"' : ''}>${lib(k)} <small>${its.length}</small></h3><div class="colist">${its.map(ligne).join('')}</div>`; }
+  return h;
+}
+const quandTxt = d => { if (!d) return ''; const n = daysBetween(today(), d); return n === 0 ? "aujourd'hui" : n === 1 ? 'demain' : n === -1 ? 'hier' : n < 0 ? `il y a ${-n} j` : n <= 7 ? `dans ${n} j` : 'le ' + fmtCourt(d); };
+// ligne d'une tâche (même attributs que la vue par catégorie, pour garder les mêmes actions)
+function ligneU(u, { voyageNom = false, cat = true, global = false } = {}) {
+  const late = !u.fait && u.echeance && u.echeance < today(), x = u.x;
+  const info = [voyageNom && '✈️ ' + u.v.nom, cat && catLib(u.cat), u.echeance && (u.fait ? fmtCourt(u.echeance) : quandTxt(u.echeance)),
+    u.src === 'org' && x.cout != null && eur(x.cout), u.src === 'org' && x.reference && 'réf. ' + x.reference, u.src === 'pl' ? x.note : x.note].filter(Boolean).join(' · ');
+  const [d, k, del] = u.src === 'org' ? ['ta', 'tk', 'td'] : ['pp', 'ppk', 'ppd'];
+  return `<div class="co${u.fait ? ' done' : ''}" data-${d}="${esc(u.id)}"${global ? ` data-vo="${u.v.id}"` : ''}><button class="cbox" data-${k}="${esc(u.id)}"aria-label="${u.fait ? 'Décocher' : 'Cocher'} ${esc(u.titre)}">${u.fait ? '✓' : ''}</button>
+    <div class="cbody"><div>${esc(u.titre)}</div>${info ? `<small${late ? ' style="color:var(--red)"' : ''}>${esc(info)}</small>` : ''}</div><span></span>
+    ${global ? '<span></span>' : `<button class="cdel" data-${del}="${esc(u.id)}" aria-label="Supprimer ${esc(u.titre)}">✕</button>`}</div>`;
+}
 function openVoyage(id, tab) {
   const v = voyage(id); if (!v) return closeSheet();
   if (tab) voyTab = tab;
@@ -414,25 +464,29 @@ function prepHtml(v) {
     const items = t.filter(x => (CAT_T[x.categorie] ? x.categorie : 'autre') === k).sort((a, b) => a.fait - b.fait || (a.echeance || '9').localeCompare(b.echeance || '9') || a.ordre - b.ordre);
     if (items.length) groupes += `<h3 class="group">${l} <small>${items.filter(x => !x.fait).length ? plur(items.filter(x => !x.fait).length, 'à faire', 'à faire') : 'tout est fait'}</small></h3><div class="colist">${items.map(ligne).join('')}</div>`;
   }
-  return `<form class="addco" id="tAdd"><input id="tTxt" placeholder="Ajouter une chose à faire" autocomplete="off" aria-label="Nouvelle tâche">
-      <select id="tCat" aria-label="Catégorie">${pv ? '<option value="plongee">🤿 Carnet de plongée</option>' : ''}${Object.entries(CAT_T).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>
+  if (prepVue === 'date') groupes = parDate(tachesU(v), u => ligneU(u));
+  return `${seg('pvSeg', [['cat', 'Par catégorie'], ['date', 'Par date']], prepVue)}
+    <form class="addco" id="tAdd"><input id="tTxt" placeholder="Ajouter une chose à faire" autocomplete="off" aria-label="Nouvelle tâche">
+      <input type="date" id="tDate" aria-label="À faire avant le (facultatif)" title="À faire avant le (facultatif)" style="flex:0 1 160px;min-width:140px">
+      <select id="tCat" aria-label="Catégorie">${Object.entries(CAT_T).map(([k, l]) => `<option value="${k}"${k === lsg('og-tcat', 'transport') ? ' selected' : ''}>${l}</option>`).join('')}${pv ? `<option value="plongee"${lsg('og-tcat', '') === 'plongee' ? ' selected' : ''}>🤿 Carnet de plongée</option>` : ''}</select>
       <button class="btn pri" type="submit" aria-label="Ajouter">+</button></form>
-    ${sugg.length ? `<div class="qadd" aria-label="Suggestions">${sugg.map(s => `<button type="button" data-sg="${esc(s[0])}">+ ${esc(s[0])}</button>`).join('')}</div>` : ''}
+    ${sugg.length && prepVue === 'cat' ? `<div class="qadd" aria-label="Suggestions">${sugg.map(s => `<button type="button" data-sg="${esc(s[0])}">+ ${esc(s[0])}</button>`).join('')}</div>` : ''}
     ${groupes || '<div class="empty">Aucun préparatif. Ajoute-en ci-dessus ou touche une suggestion.</div>'}`;
 }
 function bindPrep(v) {
   const pv = pvOf(v);
-  const add = async (titre, categorie) => {
+  bindSeg('pvSeg', k => { prepVue = k; lss('og-prepvue', k); openVoyage(v.id); });
+  const add = async (titre, categorie, echeance = null) => {
     try {
-      if (categorie === 'plongee' && pv) await pvSave(pv, d => ({ ...d, prep: [...pvPrep(d), { id: 'p' + Date.now().toString(36), label: titre.slice(0, 80), ok: false, note: '' }] }));
-      else VT = [...VT, await ins('org_voyage_taches', { voyage_id: v.id, titre, categorie, ordre: taches(v.id).length })];
+      if (categorie === 'plongee' && pv) await pvSave(pv, d => ({ ...d, prep: [...pvPrep(d), { id: 'p' + Date.now().toString(36), label: titre.slice(0, 80), ok: false, note: '', ...(echeance ? { echeance } : {}) }] }));
+      else VT = [...VT, await ins('org_voyage_taches', { voyage_id: v.id, titre, categorie, echeance, ordre: taches(v.id).length })];
       saveCache(); openVoyage(v.id);
     } catch (e) { fail(e); } };
   const majP = fn => pvSave(pvOf(v), d => ({ ...d, prep: fn(pvPrep(d).map(x => ({ ...x }))) })).then(() => openVoyage(v.id)).catch(fail);
   document.querySelectorAll('[data-ppk]').forEach(b => b.onclick = e => { e.stopPropagation(); majP(L => L.map(x => x.id === b.dataset.ppk ? { ...x, ok: !x.ok } : x)); });
   document.querySelectorAll('[data-ppd]').forEach(b => b.onclick = e => { e.stopPropagation(); majP(L => L.filter(x => x.id !== b.dataset.ppd)); });
   document.querySelectorAll('[data-pp]').forEach(d => d.onclick = e => { if (e.target.closest('.cbox,.cdel')) return; prepPlongeeForm(v, d.dataset.pp); });
-  $('tAdd').onsubmit = e => { e.preventDefault(); const t = val('tTxt'); if (t) add(t, $('tCat').value); };
+  $('tAdd').onsubmit = e => { e.preventDefault(); const t = val('tTxt'); lss('og-tcat', $('tCat').value); if (t) add(t, $('tCat').value, val('tDate')); };
   document.querySelectorAll('[data-sg]').forEach(b => b.onclick = () => add(b.dataset.sg, SUGG_T.find(s => s[0] === b.dataset.sg)[1]));
   document.querySelectorAll('[data-tk]').forEach(b => b.onclick = async e => {
     e.stopPropagation(); const x = VT.find(y => y.id === b.dataset.tk);
