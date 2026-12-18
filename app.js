@@ -42,6 +42,7 @@ const I_SHARE = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="curre
 let me = null, foyer = null, membres = [];
 let ON = [], VY = [], VT = [], SA = [], AF = [], LI = [], AC = [], CA = [], EL = [];      // organiseur
 let MAG = [], RC = [], CVA = [], CVV = [], CVS = [], PD = [];                           // passerelles : recettes, cave, chats
+let PV = [], PZ = [], MB = [];                                                          // carnet de plongée : voyages, zones, mes carnets
 let view = lsg('og-view', null);
 let voySub = 'avenir', achSub = 'acheter', srcF = 'tous', cadSub = 'prep', persF = null, histAn = null, histQ = '', masquerFaits = lsg('og-mf', {});
 let lastSac = {};
@@ -57,7 +58,7 @@ async function upd(t, id, patch) { const r = await sb.from(t).update(patch).eq('
 async function del(t, id) { const r = await sb.from(t).delete().eq('id', id); if (r.error) throw r.error; }
 const rep = (arr, row) => arr.some(x => x.id === row.id) ? arr.map(x => x.id === row.id ? row : x) : [...arr, row];
 
-function saveCache() { lss(CACHE, { uid: me && me.id, foyer, membres, ON, VY, VT, SA, AF, LI, AC, CA, EL, MAG, RC, CVA, CVV, CVS, PD }); }
+function saveCache() { lss(CACHE, { uid: me && me.id, foyer, membres, ON, VY, VT, SA, AF, LI, AC, CA, EL, MAG, RC, CVA, CVV, CVS, PD, PV, PZ, MB }); }
 async function load() {
   const q = (t, sel = '*') => sb.from(t).select(sel);
   const res = await Promise.all([
@@ -67,16 +68,19 @@ async function load() {
     q('org_elements').order('ordre').order('created_at'),
     q('rec_magasins').order('ordre').order('created_at'), q('rec_courses').order('created_at'),
     q('cave_achats').order('created_at', { ascending: false }).limit(500), q('cave_vins', 'id,nom,domaine,millesime,quantite,couleur,caviste_id'), q('cave_cavistes').order('nom'),
-    q('chat_produits').eq('actif', true).order('nom')]);
-  const [m, on, vy, vt, sa, af, li, ac, ca, el, mag, rc, cva, cvv, cvs, pd] = res;
+    q('chat_produits').eq('actif', true).order('nom'),
+    q('docs', 'carnet_id,doc_id,data,updated_at').eq('collection', 'voyages'), q('docs', 'carnet_id,doc_id,data').eq('collection', 'zones'), q('membres', 'carnet_id,role').eq('user_id', me.id)]);
+  const [m, on, vy, vt, sa, af, li, ac, ca, el, mag, rc, cva, cvv, cvs, pd, pv, pz, mb] = res;
   const orgErr = [on, vy, vt, sa, af, li, ac, ca, el, m].find(x => x.error);
   if (orgErr) { console.warn(orgErr.error); if (!ON.length) toast('Chargement impossible : ' + orgErr.error.message); return; }
   membres = m.data; ON = on.data; VY = vy.data; VT = vt.data; SA = sa.data; AF = af.data; LI = li.data; AC = ac.data; CA = ca.data; EL = el.data;
   // passerelles : une app absente ne bloque pas l'organiseur
   MAG = mag.error ? MAG : mag.data; RC = rc.error ? RC : rc.data;
   CVA = cva.error ? CVA : cva.data; CVV = cvv.error ? CVV : cvv.data; CVS = cvs.error ? CVS : cvs.data; PD = pd.error ? PD : pd.data;
+  PV = pv.error ? PV : pv.data; PZ = pz.error ? PZ : pz.data; MB = mb.error ? MB : mb.data;
   if (!ON.length) await ongletsParDefaut();
-  saveCache(); render();
+  await syncDatesPlongee();
+  saveCache(); render(); lienEntrant();
 }
 async function ongletsParDefaut() {
   try { ON = await insMany('org_onglets', [
@@ -152,7 +156,7 @@ const CAT_A = ['Vêtements', 'Toilette', 'Électronique', 'Papiers', 'Santé', '
 const SUGG_A = [['Passeport', 'Papiers'], ['Carte d\'identité', 'Papiers'], ['Permis de conduire', 'Papiers'], ['Carte bancaire', 'Papiers'], ['Chargeur téléphone', 'Électronique'],
   ['Adaptateur prise', 'Électronique'], ['Batterie externe', 'Électronique'], ['Écouteurs', 'Électronique'], ['Trousse de toilette', 'Toilette'], ['Crème solaire', 'Toilette'],
   ['Médicaments', 'Santé'], ['Lunettes de soleil', 'Divers'], ['Maillot de bain', 'Vêtements'], ['Pyjama', 'Vêtements'], ['Sous-vêtements', 'Vêtements'],
-  ['Masque et tuba', 'Plongée'], ['Ordinateur de plongée', 'Plongée'], ['Carnet de plongée', 'Plongée'], ['Certificat médical plongée', 'Papiers']];
+  ['Chapeau / casquette', 'Vêtements'], ['Gourde', 'Divers']];
 
 const taches = vid => VT.filter(t => t.voyage_id === vid);
 const sacs = vid => SA.filter(s => s.voyage_id === vid).sort((a, b) => a.ordre - b.ordre || a.created_at.localeCompare(b.created_at));
@@ -175,26 +179,135 @@ function quand(v) {
   return '';
 }
 
+/* ---------- passerelle avec le carnet de plongée (table docs, collection « voyages ») ---------- */
+const PLONGEE_URL = 'https://chrisvador.github.io/plongee/';
+const PREP_DEF_P = ['Parking aéroport', 'Vols', 'Hôtel aéroport', 'Voiture de location', 'Hébergement sur place', 'Stinapa', 'Dive Friends'];
+const MAT_PLONGEE = ['Ordinateur de plongée + câble', 'Masque + antibuée', 'Palmes + chaussons', 'Combinaison', 'Détendeur', 'Gilet stab', 'Lampe + chargeur', 'Parachute de palier',
+  'Cartes PADI', 'Carnet de plongée', 'Certificat médical plongée', 'Assurance plongée (DAN)', 'Gouttes auriculaires', 'Crème solaire « reef safe »'];
+const pvKey = p => p.carnet_id + '|' + p.doc_id;
+const pvOf = v => v && v.plongee_doc ? PV.find(p => p.carnet_id === v.plongee_carnet && p.doc_id === v.plongee_doc) || null : null;
+const pvLie = p => VY.find(v => v.plongee_carnet === p.carnet_id && v.plongee_doc === p.doc_id);
+const pvDeb = d => [...(d.etapes || []).map(e => e.du), ...(d.vols || []).map(f => f.date)].filter(Boolean).sort()[0] || null;
+const pvFin = d => [...(d.etapes || []).map(e => e.au), ...(d.vols || []).map(f => f.date)].filter(Boolean).sort().at(-1) || null;
+const pvPrep = d => Array.isArray(d.prep) ? d.prep : PREP_DEF_P.map((l, i) => ({ id: 'd' + i, label: l, ok: false, note: '' }));
+const zoneNom = id => ({ bonaire: 'Bonaire', polynesie: 'Polynésie' })[id] || ((PZ.find(z => z.doc_id === id) || {}).data || {}).nom || id || '';
+const pvDest = d => uniq((d.etapes || []).map(e => e.lieu)).join(', ') || zoneNom(d.zone);
+const zonesListe = () => uniq(['bonaire', 'polynesie', ...PZ.filter(z => !(z.data || {}).deleted).map(z => z.doc_id)]).map(id => [id, zoneNom(id)]);
+const carnetEcriture = () => (MB.find(m => m.role === 'proprietaire' || m.role === 'editeur') || {}).carnet_id || null;
+const lienPlongee = p => PLONGEE_URL + '#voyage=' + encodeURIComponent(p.doc_id);
+const pvAVenir = p => !(pvFin(p.data) && pvFin(p.data) < today());
+async function pvSave(p, fn) {   // relit le voyage dans le carnet, applique la modification, enregistre (le carnet voit le changement)
+  const r = await sb.from('docs').select('data').eq('carnet_id', p.carnet_id).eq('collection', 'voyages').eq('doc_id', p.doc_id).single();
+  if (r.error) throw r.error;
+  const data = fn(JSON.parse(JSON.stringify(r.data.data || {})));
+  const u = await sb.from('docs').upsert({ carnet_id: p.carnet_id, collection: 'voyages', doc_id: p.doc_id, data, updated_at: new Date().toISOString() }).select('carnet_id,doc_id,data,updated_at').single();
+  if (u.error) throw u.error;
+  PV = PV.map(x => pvKey(x) === pvKey(p) ? u.data : x); saveCache(); return u.data;
+}
+async function syncDatesPlongee() {   // les dates du carnet (étapes et vols) font foi
+  for (const v of VY) { const p = pvOf(v); if (!p) continue; const d1 = pvDeb(p.data), d2 = pvFin(p.data);
+    if (d1 && (d1 !== v.date_debut || d2 !== v.date_fin)) { try { VY = rep(VY, await upd('org_voyages', v.id, { date_debut: d1, date_fin: d2 })); } catch (e) { console.warn(e); } } }
+}
+async function ajouterSacPlongee(v) {
+  let s = sacs(v.id).find(x => /plong/i.test(x.nom));
+  if (!s) { s = await ins('org_sacs', { voyage_id: v.id, nom: 'Sac plongée', ordre: sacs(v.id).length }); SA = [...SA, s]; }
+  const have = new Set(affaires(v.id).map(a => norm(a.nom)));
+  AF = [...AF, ...await insMany('org_affaires', MAT_PLONGEE.filter(n => !have.has(norm(n))).map((n, i) => ({ voyage_id: v.id, sac_id: s.id, nom: n, quantite: 1, categorie: 'Plongée', ordre: 100 + i })))];
+  saveCache();
+}
+async function importerPlongee(p, sac) {
+  const d = p.data || {};
+  const nv = await ins('org_voyages', { nom: d.nom || 'Voyage plongée', destination: pvDest(d), date_debut: pvDeb(d), date_fin: pvFin(d), plongee_carnet: p.carnet_id, plongee_doc: p.doc_id });
+  VY = rep(VY, nv); if (sac) await ajouterSacPlongee(nv); saveCache(); return nv;
+}
+function importPlongeeForm(cible) {
+  const L = PV.filter(p => !pvLie(p)).sort((a, b) => pvAVenir(b) - pvAVenir(a) || (pvDeb(b.data) || '').localeCompare(pvDeb(a.data) || ''));
+  if (!L.length) { toast("Tous les voyages du carnet de plongée sont déjà dans l'organiseur"); return; }
+  openSheet('Depuis le carnet de plongée', `<p class="mini" style="margin-top:0">Le voyage importé reste lié au carnet : dates, étapes et vols viennent du carnet, et ses préparatifs se cochent des deux côtés.</p>
+    <label class="check" style="margin-bottom:12px"><input type="checkbox" id="ip_sac" checked><span>Ajouter un « Sac plongée » avec le matériel habituel</span></label>
+    <div class="colist">${L.map(p => { const d = p.data || {}, a = pvAVenir(p);
+      return `<div class="co ro"${cible && pvKey(cible) === pvKey(p) ? ' style="outline:2px solid var(--acc);outline-offset:-2px"' : ''}><span style="font-size:22px">🤿</span><div class="cbody"><div><b>${esc(d.nom || p.doc_id)}</b>${a ? '' : ' <small style="display:inline">· passé</small>'}</div>
+        <small>${esc([pvDest(d), pvDeb(d) && (fmtDate(pvDeb(d)) + (pvFin(d) && pvFin(d) !== pvDeb(d) ? ' → ' + fmtDate(pvFin(d)) : ''))].filter(Boolean).join(' · '))}</small></div>
+        <button class="btn sm pri" data-ip="${esc(pvKey(p))}">Importer</button></div>`; }).join('')}</div>`);
+  document.querySelectorAll('[data-ip]').forEach(b => b.onclick = async () => {
+    b.disabled = true; const p = PV.find(x => pvKey(x) === b.dataset.ip);
+    try { const nv = await importerPlongee(p, $('ip_sac').checked); voySub = passe(nv) ? 'passes' : 'avenir'; openVoyage(nv.id, 'prep'); toast('Voyage importé du carnet de plongée'); } catch (e) { fail(e); b.disabled = false; }
+  });
+}
+function lierForm(v) {
+  const libres = PV.filter(p => !pvLie(p)), cw = carnetEcriture();
+  openSheet('Lier au carnet de plongée', `<form class="f" id="fp">
+    ${libres.length ? fld('Voyage du carnet', `<select id="p_ex">${opts(libres.map(p => [pvKey(p), (p.data.nom || p.doc_id) + (pvDeb(p.data) ? ' (' + fmtDate(pvDeb(p.data)) + ')' : '')]), '', 'Créer un nouveau voyage dans le carnet')}</select>`) : ''}
+    <div id="p_newF">${cw ? fld('Zone de plongée', `<select id="p_z">${zonesListe().map(([k, l]) => `<option value="${esc(k)}">${esc(l)}</option>`).join('')}</select>`,
+      `Le voyage est créé dans le carnet avec une étape « ${esc(v.destination || v.nom)} »${v.date_debut ? ' du ' + fmtDate(v.date_debut) + ' au ' + fmtDate(v.date_fin || v.date_debut) : ''}. Complète ensuite étapes et vols dans le carnet.`)
+      : '<p class="status">Ton compte ne peut pas écrire dans le carnet de plongée.</p>'}</div>
+    <p class="err" id="p_err"></p><div class="foot"><button class="btn pri" type="submit">Lier</button></div></form>`, { back: () => openVoyage(v.id, 'infos') });
+  const paint = () => { if ($('p_ex')) $('p_newF').hidden = !!$('p_ex').value; };
+  if ($('p_ex')) { $('p_ex').onchange = paint; paint(); }
+  $('fp').onsubmit = async e => {
+    e.preventDefault();
+    try {
+      let p = $('p_ex') && $('p_ex').value ? PV.find(x => pvKey(x) === $('p_ex').value) : null;
+      if (!p) {
+        if (!cw) { $('p_err').textContent = 'Écriture impossible dans le carnet de plongée.'; return; }
+        const z = $('p_z').value; let id = 'v-' + z + '-' + (v.date_debut || today()); if (PV.some(x => x.doc_id === id)) id += '-' + Date.now().toString(36);
+        const data = { nom: v.nom, zone: z, etapes: [{ lieu: v.destination || zoneNom(z), du: v.date_debut || '', au: v.date_fin || v.date_debut || '', heb: '', plongee: true }], vols: [], check: {}, prep: [] };
+        const u = await sb.from('docs').insert({ carnet_id: cw, collection: 'voyages', doc_id: id, data, updated_at: new Date().toISOString() }).select('carnet_id,doc_id,data,updated_at').single();
+        if (u.error) throw u.error; PV = [...PV, u.data]; p = u.data;
+      }
+      VY = rep(VY, await upd('org_voyages', v.id, { plongee_carnet: p.carnet_id, plongee_doc: p.doc_id }));
+      await syncDatesPlongee(); saveCache(); openVoyage(v.id, 'infos'); toast('Voyage lié au carnet de plongée');
+    } catch (err) { $('p_err').textContent = err.message; }
+  };
+}
+function prepPlongeeForm(v, pid) {
+  const pv = pvOf(v), x = pv && pvPrep(pv.data).find(y => y.id === pid); if (!x) return openVoyage(v.id);
+  openSheet('Préparatif du carnet', `<form class="f" id="fpp"><p class="status" style="margin:0">🤿 Ligne du carnet de plongée : modifiée aussi dans le carnet.</p>
+    ${fld('Intitulé', inp('pp_l', x.label, 'required maxlength="80"'))}
+    ${fld('Note', inp('pp_n', x.note, 'maxlength="300"'))}
+    <label class="check"><input type="checkbox" id="pp_ok"${x.ok ? ' checked' : ''}><span>Fait</span></label>
+    <div class="foot"><a class="btn" href="${esc(lienPlongee(pv))}" target="_blank" rel="noopener">Ouvrir le carnet</a><span class="spacer"></span><button class="btn pri" type="submit">Enregistrer</button></div></form>`, { back: () => openVoyage(v.id) });
+  $('fpp').onsubmit = async e => {
+    e.preventDefault(); const label = val('pp_l'), note = val('pp_n') || '', ok = $('pp_ok').checked;
+    try { await pvSave(pv, d => ({ ...d, prep: pvPrep(d).map(y => y.id === pid ? { ...y, label, note, ok } : y) })); openVoyage(v.id); } catch (err) { fail(err); }
+  };
+}
+let lienTraite = false;
+function lienEntrant() {   // …/organiseur/#plongee=<id du voyage dans le carnet>
+  if (lienTraite) return; const m = location.hash.match(/^#plongee=(.+)$/); if (!m) return;
+  lienTraite = true; history.replaceState(null, '', location.pathname + location.search);
+  const id = decodeURIComponent(m[1]), ov = ON.find(o => o.type === 'voyages');
+  if (ov) { view = ov.id; lss('og-view', view); render(); }
+  const v = VY.find(x => x.plongee_doc === id); if (v) { openVoyage(v.id, 'prep'); return; }
+  const p = PV.find(x => x.doc_id === id); if (p) importPlongeeForm(p); else toast('Voyage du carnet introuvable');
+}
+
 function renderVoyages(el) {
   const avenir = VY.filter(v => !v.modele && !passe(v)).sort((a, b) => (a.date_debut || '9999').localeCompare(b.date_debut || '9999'));
   const passes = VY.filter(passe).sort((a, b) => (b.date_debut || '').localeCompare(a.date_debut || ''));
   const modeles = VY.filter(v => v.modele).sort(by('nom'));
   const list = { avenir, passes, modeles }[voySub];
+  const libres = PV.filter(p => !pvLie(p)), libresAV = libres.filter(pvAVenir);
   el.innerHTML = seg('vSeg', [['avenir', `À venir (${avenir.length})`], ['passes', `Passés (${passes.length})`], ['modeles', `Modèles (${modeles.length})`]], voySub)
+    + (voySub !== 'modeles' && libres.length ? `<div class="hint" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px"><span style="flex:1;min-width:200px">🤿 ${libresAV.length
+        ? `<b>${plur(libresAV.length, 'voyage')} à venir</b> du carnet de plongée ${libresAV.length > 1 ? 'ne sont' : "n'est"} pas encore ici${libresAV.length < 4 ? ' : ' + esc(libresAV.map(p => p.data.nom).join(', ')) : ''}.`
+        : `${plur(libres.length, 'voyage passé', 'voyages passés')} du carnet de plongée ${libres.length > 1 ? 'peuvent' : 'peut'} être importé${libres.length > 1 ? 's' : ''}.`}</span><button class="btn sm" id="vImpP">Importer</button></div>` : '')
     + (list.length ? `<div class="grid">${list.map(vcard).join('')}</div>`
       : `<div class="empty">${voySub === 'modeles' ? '<p>Un modèle sert de point de départ : préparatifs et bagages types (ex. « Séjour plongée », « Week-end »).</p><p>Crée un voyage et coche « C\'est un modèle », ou transforme un voyage existant.</p>'
         : voySub === 'passes' ? 'Aucun voyage passé.' : '<p>Aucun voyage prévu.</p><button class="btn pri" id="vNew">Nouveau voyage</button>'}</div>`);
   bindSeg('vSeg', k => { voySub = k; render(); });
   if ($('vNew')) $('vNew').onclick = () => voyageForm();
+  if ($('vImpP')) $('vImpP').onclick = () => importPlongeeForm();
   el.querySelectorAll('[data-vy]').forEach(b => b.onclick = () => openVoyage(b.dataset.vy));
 }
 function vcard(v) {
-  const t = taches(v.id), a = affaires(v.id), tf = t.filter(x => x.fait).length, ae = a.filter(x => x.emballe).length;
+  const pv = pvOf(v), pp = pv ? pvPrep(pv.data) : [];
+  const t = [...taches(v.id), ...pp.map(x => ({ fait: x.ok }))], a = affaires(v.id), tf = t.filter(x => x.fait).length, ae = a.filter(x => x.emballe).length;
   const pct = t.length + a.length ? Math.round(100 * (tf + ae) / (t.length + a.length)) : 0;
   const retard = t.filter(x => !x.fait && x.echeance && x.echeance < today()).length;
   return `<button class="card vcard" data-vy="${v.id}"><div class="vh"><span class="ve">${v.modele ? '🧳' : '✈️'}</span><div style="flex:1;min-width:0"><h3>${esc(v.nom)}</h3>
     <div class="vd">${esc([v.destination, datesTxt(v)].filter(Boolean).join(' · '))}</div></div></div>
-    <div class="tags">${quand(v)}${v.modele ? '<span class="tag mod">modèle</span>' : ''}${retard ? `<span class="tag late">${plur(retard, 'tâche')} en retard</span>` : ''}</div>
+    <div class="tags">${quand(v)}${v.modele ? '<span class="tag mod">modèle</span>' : ''}${pv ? '<span class="tag">🤿 carnet</span>' : ''}${retard ? `<span class="tag late">${plur(retard, 'tâche')} en retard</span>` : ''}</div>
     <div class="vs"><span>✅ ${tf}/${t.length} préparatifs</span><span>🧳 ${ae}/${a.length} affaires</span></div>
     ${t.length + a.length && !v.modele ? `<div class="prog"><i style="width:${pct}%"></i></div>` : ''}</button>`;
 }
@@ -263,10 +376,12 @@ let voyTab = 'prep';
 function openVoyage(id, tab) {
   const v = voyage(id); if (!v) return closeSheet();
   if (tab) voyTab = tab;
+  const pv = pvOf(v), pp = pv ? pvPrep(pv.data) : [];
   const t = taches(id), a = affaires(id), budget = t.reduce((s, x) => s + (Number(x.cout) || 0), 0);
   const facts = `<div class="facts"><div class="fact"><span>Dates</span><strong>${esc(datesTxt(v))}</strong></div>
     ${v.destination ? `<div class="fact"><span>Destination</span><strong>${esc(v.destination)}</strong></div>` : ''}
-    <div class="fact"><span>Préparatifs</span><strong>${t.filter(x => x.fait).length}/${t.length}</strong></div>
+    <div class="fact"><span>Préparatifs</span><strong>${t.filter(x => x.fait).length + pp.filter(x => x.ok).length}/${t.length + pp.length}</strong></div>
+    ${pv ? `<div class="fact"><span>Carnet de plongée</span><strong><a class="lien" href="${esc(lienPlongee(pv))}" target="_blank" rel="noopener">🤿 Ouvrir</a></strong></div>` : ''}
     <div class="fact"><span>Affaires prêtes</span><strong>${a.filter(x => x.emballe).length}/${a.length}</strong></div>
     ${budget ? `<div class="fact"><span>Budget saisi</span><strong>${eur(budget)}</strong></div>` : ''}</div>`;
   let body = facts + seg('voTab', [['prep', 'Préparatifs'], ['bag', 'Bagages'], ['infos', 'Infos']], voyTab);
@@ -280,7 +395,8 @@ function openVoyage(id, tab) {
 
 /* préparatifs */
 function prepHtml(v) {
-  const t = taches(v.id), have = new Set(t.map(x => norm(x.titre)));
+  const pv = pvOf(v), pp = pv ? pvPrep(pv.data) : [];
+  const t = taches(v.id), have = new Set([...t.map(x => norm(x.titre)), ...pp.map(x => norm(x.label))]);
   const sugg = SUGG_T.filter(s => !have.has(norm(s[0])));
   const ligne = x => {
     const late = !x.fait && x.echeance && x.echeance < today();
@@ -290,18 +406,32 @@ function prepHtml(v) {
       <button class="cdel" data-td="${x.id}" aria-label="Supprimer ${esc(x.titre)}">✕</button></div>`;
   };
   let groupes = '';
+  if (pv) groupes += `<h3 class="group">🤿 Carnet de plongée <small>${pp.filter(x => !x.ok).length ? plur(pp.filter(x => !x.ok).length, 'à faire', 'à faire') : pp.length ? 'tout est fait' : 'vide'} · synchronisé</small></h3>`
+    + (pp.length ? `<div class="colist">${pp.map(x => `<div class="co${x.ok ? ' done' : ''}" data-pp="${esc(x.id)}"><button class="cbox" data-ppk="${esc(x.id)}" aria-label="${x.ok ? 'Décocher' : 'Cocher'} ${esc(x.label)}">${x.ok ? '✓' : ''}</button>
+        <div class="cbody"><div>${esc(x.label)}</div>${x.note ? `<small>${esc(x.note)}</small>` : ''}</div><span></span><button class="cdel" data-ppd="${esc(x.id)}" aria-label="Supprimer ${esc(x.label)}">✕</button></div>`).join('')}</div>`
+      : '<p class="mini">Aucun préparatif dans le carnet : choisis « 🤿 Carnet de plongée » dans la liste ci-dessus pour en ajouter.</p>');
   for (const [k, l] of Object.entries(CAT_T)) {
     const items = t.filter(x => (CAT_T[x.categorie] ? x.categorie : 'autre') === k).sort((a, b) => a.fait - b.fait || (a.echeance || '9').localeCompare(b.echeance || '9') || a.ordre - b.ordre);
     if (items.length) groupes += `<h3 class="group">${l} <small>${items.filter(x => !x.fait).length ? plur(items.filter(x => !x.fait).length, 'à faire', 'à faire') : 'tout est fait'}</small></h3><div class="colist">${items.map(ligne).join('')}</div>`;
   }
   return `<form class="addco" id="tAdd"><input id="tTxt" placeholder="Ajouter une chose à faire" autocomplete="off" aria-label="Nouvelle tâche">
-      <select id="tCat" aria-label="Catégorie">${Object.entries(CAT_T).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>
+      <select id="tCat" aria-label="Catégorie">${pv ? '<option value="plongee">🤿 Carnet de plongée</option>' : ''}${Object.entries(CAT_T).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>
       <button class="btn pri" type="submit" aria-label="Ajouter">+</button></form>
     ${sugg.length ? `<div class="qadd" aria-label="Suggestions">${sugg.map(s => `<button type="button" data-sg="${esc(s[0])}">+ ${esc(s[0])}</button>`).join('')}</div>` : ''}
     ${groupes || '<div class="empty">Aucun préparatif. Ajoute-en ci-dessus ou touche une suggestion.</div>'}`;
 }
 function bindPrep(v) {
-  const add = async (titre, categorie) => { try { VT = [...VT, await ins('org_voyage_taches', { voyage_id: v.id, titre, categorie, ordre: taches(v.id).length })]; saveCache(); openVoyage(v.id); } catch (e) { fail(e); } };
+  const pv = pvOf(v);
+  const add = async (titre, categorie) => {
+    try {
+      if (categorie === 'plongee' && pv) await pvSave(pv, d => ({ ...d, prep: [...pvPrep(d), { id: 'p' + Date.now().toString(36), label: titre.slice(0, 80), ok: false, note: '' }] }));
+      else VT = [...VT, await ins('org_voyage_taches', { voyage_id: v.id, titre, categorie, ordre: taches(v.id).length })];
+      saveCache(); openVoyage(v.id);
+    } catch (e) { fail(e); } };
+  const majP = fn => pvSave(pvOf(v), d => ({ ...d, prep: fn(pvPrep(d).map(x => ({ ...x }))) })).then(() => openVoyage(v.id)).catch(fail);
+  document.querySelectorAll('[data-ppk]').forEach(b => b.onclick = e => { e.stopPropagation(); majP(L => L.map(x => x.id === b.dataset.ppk ? { ...x, ok: !x.ok } : x)); });
+  document.querySelectorAll('[data-ppd]').forEach(b => b.onclick = e => { e.stopPropagation(); majP(L => L.filter(x => x.id !== b.dataset.ppd)); });
+  document.querySelectorAll('[data-pp]').forEach(d => d.onclick = e => { if (e.target.closest('.cbox,.cdel')) return; prepPlongeeForm(v, d.dataset.pp); });
   $('tAdd').onsubmit = e => { e.preventDefault(); const t = val('tTxt'); if (t) add(t, $('tCat').value); };
   document.querySelectorAll('[data-sg]').forEach(b => b.onclick = () => add(b.dataset.sg, SUGG_T.find(s => s[0] === b.dataset.sg)[1]));
   document.querySelectorAll('[data-tk]').forEach(b => b.onclick = async e => {
@@ -341,7 +471,7 @@ function bagHtml(v) {
   let corps = S.map(s => groupe(s, A.filter(a => a.sac_id === s.id))).join('');
   const sans = A.filter(a => !a.sac_id || !S.some(s => s.id === a.sac_id)); if (sans.length) corps += groupe(null, sans);
   return `<div class="foot" style="justify-content:flex-start;margin:0 0 12px"><button class="btn sm" id="sNew">+ Sac</button><button class="btn sm" id="bImp">${I_COPY}Reprendre d'un autre voyage</button>
-      ${A.some(a => a.emballe) ? '<button class="btn sm" id="bReset">Tout remettre à préparer</button>' : ''}<button class="btn sm" id="bShare">${I_SHARE}Partager</button></div>
+      ${A.some(a => a.emballe) ? '<button class="btn sm" id="bReset">Tout remettre à préparer</button>' : ''}<button class="btn sm" id="bShare">${I_SHARE}Partager</button><button class="btn sm" id="bPlong">🤿 Matériel de plongée</button></div>
     <form class="addco" id="aAdd"><input id="aTxt" placeholder="Ajouter une affaire (ex. 3 t-shirts)" autocomplete="off" aria-label="Nouvelle affaire">
       <select id="aSac" aria-label="Sac">${opts(S.map(s => [s.id, s.nom]), cur, 'Sans sac')}</select>
       <button class="btn pri" type="submit" aria-label="Ajouter">+</button></form>
@@ -367,6 +497,7 @@ function bindBag(v) {
   document.querySelectorAll('[data-se]').forEach(b => b.onclick = () => sacForm(v, SA.find(s => s.id === b.dataset.se)));
   $('sNew').onclick = () => sacForm(v);
   $('bImp').onclick = () => importBagages(v);
+  $('bPlong').onclick = async () => { try { await ajouterSacPlongee(v); openVoyage(v.id, 'bag'); toast('Matériel de plongée ajouté'); } catch (e) { fail(e); } };
   $('bShare').onclick = () => partagerTexte(v.nom + ' — bagages', sacs(v.id).concat([null]).map(s => {
     const it = affaires(v.id).filter(a => s ? a.sac_id === s.id : !a.sac_id); if (!it.length) return '';
     return `${s ? s.nom : 'Sans sac'}\n${it.map(a => `${a.emballe ? '☑' : '☐'} ${a.quantite > 1 ? a.quantite + ' × ' : ''}${a.nom}`).join('\n')}`;
@@ -446,15 +577,25 @@ function dupliquerForm(v) {
   };
 }
 function infosHtml(v) {
-  const t = taches(v.id).filter(x => x.cout != null || x.reference || x.lien);
+  const t = taches(v.id).filter(x => x.cout != null || x.reference || x.lien), pv = pvOf(v), d = pv ? pv.data : null;
+  const plongee = pv ? `<h3 class="group">🤿 Carnet de plongée <small>${esc(d.nom || '')}${d.zone ? ' · ' + esc(zoneNom(d.zone)) : ''}</small></h3>
+    ${(d.etapes || []).length ? `<div class="colist">${d.etapes.slice().sort((a, b) => (a.du || '').localeCompare(b.du || '')).map(e => `<div class="co ro"><span class="mini">${fmtCourt(e.du)}<br>→ ${fmtCourt(e.au)}</span><div class="cbody"><div><b>${esc(e.lieu || '—')}</b>${e.plongee ? ' 🤿' : ''}</div>${e.heb ? `<small>🏨 ${esc(e.heb)}</small>` : ''}</div><span></span></div>`).join('')}</div>` : ''}
+    ${(d.vols || []).length ? `<h3 class="group">✈️ Vols</h3><div class="colist">${d.vols.slice().sort((a, b) => ((a.date || '') + (a.heure || '')).localeCompare((b.date || '') + (b.heure || ''))).map(f => `<div class="co ro"><span class="mini">${fmtCourt(f.date)}${f.heure ? '<br>' + esc(f.heure) : ''}</span><div class="cbody"><div><b>${esc(f.de || '?')} → ${esc(f.a || '?')}</b></div>${f.ref ? `<small>${esc(f.ref)}</small>` : ''}</div><span></span></div>`).join('')}</div>` : ''}
+    <p class="mini">Étapes, hébergements et vols se modifient dans le carnet ; les dates du voyage suivent automatiquement.</p>
+    <div class="foot" style="justify-content:flex-start"><a class="btn" href="${esc(lienPlongee(pv))}" target="_blank" rel="noopener">🤿 Ouvrir dans le carnet</a><button class="btn" id="iDelier">Délier</button></div>`
+    : `<div class="box" style="margin-top:14px"><h3>🤿 Carnet de plongée</h3><p>Relie ce voyage à celui du carnet de plongée : étapes, vols et préparatifs partagés.</p><button class="btn" id="iLier">Lier au carnet de plongée</button></div>`;
   return `${v.voyageurs ? `<div class="note"><b>Voyageurs</b>${esc(v.voyageurs)}</div>` : ''}
     ${v.notes ? `<div class="note"><b>Notes</b>${esc(v.notes)}</div>` : ''}
     ${t.length ? `<h3 class="group">Réservations et coûts</h3><div class="colist">${t.map(x => `<div class="co ro" data-ta="${x.id}"><span>${x.fait ? '✅' : '⏳'}</span><div class="cbody"><div>${esc(x.titre)}</div><small>${[x.reference && 'réf. ' + esc(x.reference), lnk(x.lien)].filter(Boolean).join(' · ')}</small></div><span class="px">${eur(x.cout)}</span></div>`).join('')}</div>` : ''}
     <div class="foot" style="justify-content:flex-start;margin-top:16px"><button class="btn" id="iEdit">${I_EDIT}Modifier</button><button class="btn" id="iDup">${I_COPY}Dupliquer</button>
-      ${!v.modele ? `<button class="btn" id="iArch">${v.archive ? 'Désarchiver' : 'Archiver'}</button>` : ''}<button class="btn" id="iShare">${I_SHARE}Partager</button></div>`;
+      ${!v.modele ? `<button class="btn" id="iArch">${v.archive ? 'Désarchiver' : 'Archiver'}</button>` : ''}<button class="btn" id="iShare">${I_SHARE}Partager</button></div>
+    ${v.modele ? '' : plongee}`;
 }
 function bindInfos(v) {
   $('iEdit').onclick = () => voyageForm(v); $('iDup').onclick = () => dupliquerForm(v);
+  if ($('iLier')) $('iLier').onclick = () => lierForm(v);
+  if ($('iDelier')) $('iDelier').onclick = () => confirmer('Délier du carnet', `Ne plus relier « <b>${esc(v.nom)}</b> » au carnet de plongée ? Rien n'est supprimé, ni ici ni dans le carnet.`, 'Délier', async () => {
+    VY = rep(VY, await upd('org_voyages', v.id, { plongee_carnet: null, plongee_doc: null })); saveCache(); openVoyage(v.id, 'infos'); }, () => openVoyage(v.id, 'infos'));
   if ($('iArch')) $('iArch').onclick = async () => { try { VY = rep(VY, await upd('org_voyages', v.id, { archive: !v.archive })); saveCache(); openVoyage(v.id); } catch (e) { fail(e); } };
   document.querySelectorAll('[data-ta]').forEach(d => d.onclick = e => { if (e.target.closest('a')) return; tacheForm(v, VT.find(y => y.id === d.dataset.ta)); });
   $('iShare').onclick = () => partagerTexte(v.nom, [`${v.nom}${v.destination ? ' — ' + v.destination : ''}`, datesTxt(v), '',
@@ -1036,7 +1177,7 @@ function start(session) {
   if (me && me.id === session.user.id) return;
   me = session.user;
   const c = lsg(CACHE, null);
-  if (c && c.uid === me.id && c.foyer) { ({ foyer, membres = [], ON = [], VY = [], VT = [], SA = [], AF = [], LI = [], AC = [], CA = [], EL = [], MAG = [], RC = [], CVA = [], CVV = [], CVS = [], PD = [] } = c); showApp(); }
+  if (c && c.uid === me.id && c.foyer) { ({ foyer, membres = [], ON = [], VY = [], VT = [], SA = [], AF = [], LI = [], AC = [], CA = [], EL = [], MAG = [], RC = [], CVA = [], CVV = [], CVS = [], PD = [], PV = [], PZ = [], MB = [] } = c); showApp(); }
   enter();
 }
 // au retour dans l'app, on relit tout (les autres apps ont pu changer la liste de courses, la cave ou les stocks)
