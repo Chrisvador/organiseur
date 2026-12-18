@@ -608,7 +608,8 @@ async function partagerTexte(titre, txt) {
 /* ================= ACHATS ================= */
 const magNom = id => (MAG.find(m => m.id === id) || {}).nom || '';
 const cavNom = id => (CVS.find(c => c.id === id) || {}).nom || '';
-const listeNom = id => (LI.find(l => l.id === id) || {}).nom || '';
+const nomListe = l => (l && l.boutique_id && magNom(l.boutique_id)) || (l && l.nom) || '';
+const listeNom = id => nomListe(LI.find(l => l.id === id));
 const SRC = { org: 'Organiseur', recettes: 'Recettes', cave: 'Cave', chats: 'Mes chats' };
 function stockEst(p) { return Math.max(0, Number(p.stock_ref) - Number(p.conso_jour) * Math.max(0, daysBetween(p.date_ref, today()))); }
 const UNI = { kg: 'kg', sachet: 'sachets', boite: 'boîtes', piece: 'pièces', unite: 'unités', l: 'l' };
@@ -796,7 +797,7 @@ function achatForm(a, retour, defauts = {}) {
     ${fld('Article', inp('o_nom', a.nom, 'required'))}
     <div class="row3">${fld('Quantité', inpNum('o_q', a.quantite))}${fld('Unité', inp('o_u', a.unite))}${fld('Prix (€)', inpNum('o_px', a.prix))}</div>
     <div class="row2">${fld('Boutique', `<select id="o_b">${opts(MAG.map(m => [m.id, m.nom]), a.boutique_id || '', '—')}</select>`)}
-      ${fld('Liste', `<select id="o_l">${opts(LI.filter(l => !l.archive || l.id === a.liste_id).map(l => [l.id, l.nom]), a.liste_id || '', '—')}</select>`)}</div>
+      ${fld('Liste', `<select id="o_l">${opts(LI.filter(l => !l.archive || l.id === a.liste_id).map(l => [l.id, nomListe(l)]), a.liste_id || '', '—')}</select>`)}</div>
     ${fld('Lien', inp('o_lien', a.lien, 'type="url" inputmode="url" placeholder="https://"'))}
     ${fld('Note', inp('o_n', a.note))}
     <label class="check"><input type="checkbox" id="o_f"${a.fait ? ' checked' : ''}><span>Acheté</span></label>
@@ -822,11 +823,11 @@ function achatForm(a, retour, defauts = {}) {
 function renderListes(el) {
   const act = LI.filter(l => !l.archive), arch = LI.filter(l => l.archive);
   const card = l => { const it = AC.filter(a => a.liste_id === l.id), r = it.filter(a => !a.fait).length;
-    return `<button class="card vcard" data-li="${l.id}"><div class="vh"><span class="ve">📋</span><div style="flex:1;min-width:0"><h3>${esc(l.nom)}</h3>
-      <div class="vd">${esc([l.boutique_id && magNom(l.boutique_id), l.echeance && 'pour le ' + fmtDate(l.echeance)].filter(Boolean).join(' · ') || ' ')}</div></div></div>
+    return `<button class="card vcard" data-li="${l.id}"><div class="vh"><span class="ve">${magIcone(MAG.find(m => m.id === l.boutique_id)) || '🏬'}</span><div style="flex:1;min-width:0"><h3>${esc(nomListe(l))}</h3>
+      <div class="vd">${esc([l.echeance && 'pour le ' + fmtDate(l.echeance), l.notes].filter(Boolean).join(' · ') || ' ')}</div></div></div>
       <div class="vs"><span>${it.length ? (r ? plur(r, 'article') + ' à acheter' : 'tout est acheté') : 'vide'}</span>${it.some(a => a.prix) ? `<span>${eur(it.reduce((s, a) => s + (Number(a.prix) || 0), 0))}</span>` : ''}</div>
       ${it.length ? `<div class="prog"><i style="width:${Math.round(100 * (it.length - r) / it.length)}%"></i></div>` : ''}</button>`; };
-  el.innerHTML = act.length ? `<div class="grid">${act.map(card).join('')}</div>` : '<div class="empty"><p>Crée des listes pour regrouper des achats : « Bricolage terrasse », « Rentrée », « Noël 2026 »…</p><button class="btn pri" id="lNew">Nouvelle liste</button></div>';
+  el.innerHTML = act.length ? `<div class="grid">${act.map(card).join('')}</div>` : '<div class="empty"><p>Une liste par boutique : choisis le magasin, puis ajoute ce qu\'il faut y acheter.</p><button class="btn pri" id="lNew">Nouvelle liste</button></div>';
   if (arch.length) el.innerHTML += `<h3 class="group">Archivées</h3><div class="grid">${arch.map(card).join('')}</div>`;
   if ($('lNew')) $('lNew').onclick = () => listeForm();
   el.querySelectorAll('[data-li]').forEach(b => b.onclick = () => openListe(b.dataset.li));
@@ -837,8 +838,8 @@ function openListe(id) {
   const total = it.reduce((s, a) => s + (Number(a.prix) || 0), 0);
   const x = a => ({ src: 'org', id: a.id, nom: a.nom, q: qte(a.quantite, a.unite), g: null, info: [a.boutique_id && a.boutique_id !== l.boutique_id && magNom(a.boutique_id), a.note, a.prix != null && eur(a.prix)], raw: a });
   const faitL = a => `<div class="co done" data-fo="${a.id}"><button class="cbox" data-un="${a.id}" aria-label="Décocher ${esc(a.nom)}">✓</button><div class="cbody"><div>${a.quantite != null ? `<b>${esc(qte(a.quantite, a.unite))}</b> ` : ''}${esc(a.nom)}</div><small>${esc([a.fait_le && 'le ' + fmtCourt(a.fait_le), a.prix != null && eur(a.prix)].filter(Boolean).join(' · '))}</small></div><span></span><span></span></div>`;
-  openSheet(l.nom, `${l.notes ? `<div class="note">${esc(l.notes)}</div>` : ''}
-    <div class="sum"><div class="fact"><span>Boutique</span><strong>${esc(magNom(l.boutique_id) || '—')}</strong></div><div class="fact"><span>À acheter</span><strong>${todo.length}</strong></div>${total ? `<div class="fact"><span>Total</span><strong>${eur(total)}</strong></div>` : ''}</div>
+  openSheet(nomListe(l), `${l.notes ? `<div class="note">${esc(l.notes)}</div>` : ''}
+    <div class="sum">${l.echeance ? `<div class="fact"><span>Pour le</span><strong>${fmtDate(l.echeance)}</strong></div>` : ''}<div class="fact"><span>À acheter</span><strong>${todo.length}</strong></div>${total ? `<div class="fact"><span>Total</span><strong>${eur(total)}</strong></div>` : ''}</div>
     <form class="addco" id="lAdd"><input id="lTxt" placeholder="Ajouter un article" autocomplete="off" aria-label="Nouvel article"><button class="btn pri" type="submit" aria-label="Ajouter">+</button></form>
     ${todo.length ? `<div class="colist">${todo.map(a => ligneAchat(x(a), { avecSrc: false })).join('')}</div>` : '<p class="mini">Rien à acheter dans cette liste.</p>'}
     ${fait.length ? `<h3 class="group">Achetés</h3><div class="colist">${fait.map(faitL).join('')}</div>` : ''}
@@ -852,20 +853,20 @@ function openListe(id) {
   document.querySelectorAll('[data-fo]').forEach(d => d.onclick = e => { if (e.target.closest('.cbox')) return; achatForm(AC.find(a => a.id === d.dataset.fo), back); });
   $('lEdit').onclick = () => listeForm(l);
   $('lArch').onclick = async () => { try { LI = rep(LI, await upd('org_listes', id, { archive: !l.archive })); saveCache(); openListe(id); } catch (err) { fail(err); } };
-  $('lShare').onclick = () => partagerTexte(l.nom, `${l.nom}\n${todo.map(a => `☐ ${a.quantite != null ? qte(a.quantite, a.unite) + ' ' : ''}${a.nom}`).join('\n')}`);
+  $('lShare').onclick = () => partagerTexte(nomListe(l), `${nomListe(l)}\n${todo.map(a => `☐ ${a.quantite != null ? qte(a.quantite, a.unite) + ' ' : ''}${a.nom}`).join('\n')}`);
   $('lDup').onclick = () => {
-    openSheet('Dupliquer la liste', `<form class="f" id="fld">${fld('Nom de la nouvelle liste', inp('ld_nom', l.nom.replace(/\d{4}/, m => String(+m + 1)) + (/\d{4}/.test(l.nom) ? '' : ' (copie)'), 'required'))}
+    openSheet('Dupliquer la liste', `<form class="f" id="fld">${fld('Boutique', `<select id="ld_b" required>${MAG.map(m => `<option value="${m.id}"${m.id === l.boutique_id ? ' selected' : ''}>${esc(m.nom)}</option>`).join('')}</select>`)}
       <p class="status">Les ${plur(it.length, 'article')} sont recopiés « à acheter », sans les prix.</p><div class="foot"><button class="btn pri" type="submit">Dupliquer</button></div></form>`, { back });
     $('fld').onsubmit = async e => {
       e.preventDefault();
       try {
-        const nl = await ins('org_listes', { nom: val('ld_nom'), boutique_id: l.boutique_id, notes: l.notes }); LI = [nl, ...LI];
+        const b = $('ld_b').value; const nl = await ins('org_listes', { nom: magNom(b), boutique_id: b, notes: l.notes }); LI = [nl, ...LI];
         AC = [...AC, ...await insMany('org_achats', it.map(a => ({ liste_id: nl.id, nom: a.nom, quantite: a.quantite, unite: a.unite, boutique_id: a.boutique_id, lien: a.lien, note: a.note })))];
         saveCache(); openListe(nl.id); toast('Liste dupliquée');
       } catch (err) { fail(err); }
     };
   };
-  $('lDel').onclick = () => confirmer('Supprimer la liste', `Supprimer « <b>${esc(l.nom)}</b> » ? Les articles achetés restent dans l'historique ; les autres sont supprimés.`, 'Supprimer', async () => {
+  $('lDel').onclick = () => confirmer('Supprimer la liste', `Supprimer la liste « <b>${esc(nomListe(l))}</b> » ? Les articles achetés restent dans l'historique ; les autres sont supprimés.`, 'Supprimer', async () => {
     const ids = todo.map(a => a.id); if (ids.length) { const r = await sb.from('org_achats').delete().in('id', ids); if (r.error) throw r.error; }
     await del('org_listes', id); LI = LI.filter(x => x.id !== id); AC = AC.filter(a => !ids.includes(a.id)).map(a => a.liste_id === id ? { ...a, liste_id: null } : a); saveCache(); closeSheet();
   }, back);
@@ -873,13 +874,20 @@ function openListe(id) {
 function listeForm(l) {
   const n = !l; l = l || {};
   openSheet(n ? 'Nouvelle liste' : 'Modifier la liste', `<form class="f" id="fl">
-    ${fld('Nom', inp('l_nom', l.nom, 'required placeholder="ex. Bricolage terrasse"'))}
-    <div class="row2">${fld('Boutique', `<select id="l_b">${opts(MAG.map(m => [m.id, m.nom]), l.boutique_id || '', '—')}</select>`)}${fld('Pour le', `<input type="date" id="l_e" value="${esc(l.echeance || '')}">`)}</div>
+    ${fld('Boutique', `<select id="l_b" required><option value="">Choisir…</option>${MAG.map(m => `<option value="${m.id}"${m.id === l.boutique_id ? ' selected' : ''}>${esc((magIcone(m) ? magIcone(m) + ' ' : '') + m.nom)}</option>`).join('')}<option value="__new">+ Nouvelle boutique…</option></select>`)}
+    <span id="l_newF" hidden>${fld('Nom de la nouvelle boutique', inp('l_new', ''))}</span>
+    ${fld('Pour le', `<input type="date" id="l_e" value="${esc(l.echeance || '')}">`, 'Facultatif')}
     ${fld('Notes', `<textarea id="l_n">${esc(l.notes || '')}</textarea>`)}
     <div class="foot"><button class="btn pri" type="submit">${n ? 'Créer' : 'Enregistrer'}</button></div></form>`, { back: n ? null : () => openListe(l.id) });
+  $('l_b').onchange = () => { $('l_newF').hidden = $('l_b').value !== '__new'; if (!$('l_newF').hidden) $('l_new').focus(); };
   $('fl').onsubmit = async e => {
-    e.preventDefault(); const row = { nom: val('l_nom'), boutique_id: $('l_b').value || null, echeance: val('l_e'), notes: val('l_n') };
-    try { const r = n ? await ins('org_listes', row) : await upd('org_listes', l.id, row); LI = n ? [r, ...LI] : rep(LI, r); saveCache(); achSub = 'listes'; openListe(r.id); } catch (err) { fail(err); }
+    e.preventDefault();
+    try {
+      let b = $('l_b').value;
+      if (b === '__new') { const nom = val('l_new'); if (!nom) { $('l_new').focus(); return; } const m = await ins('rec_magasins', { nom, ordre: MAG.length }); MAG = [...MAG, m]; b = m.id; }
+      const row = { nom: magNom(b), boutique_id: b, echeance: val('l_e'), notes: val('l_n') };
+      const r = n ? await ins('org_listes', row) : await upd('org_listes', l.id, row); LI = n ? [r, ...LI] : rep(LI, r); saveCache(); achSub = 'listes'; openListe(r.id);
+    } catch (err) { fail(err); }
   };
 }
 
