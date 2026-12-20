@@ -313,6 +313,19 @@ form.f{display:grid;gap:12px}
 .chk .check{min-height:40px}
 .tabrow label input{min-height:0;width:auto}
 @media (max-width:560px){.addco>input:first-child:not(:nth-last-child(2)){flex-basis:100%}.subseg button{padding:8px 11px}}
+/* mise en page des fiches sur iPhone : rien ne déborde à droite */
+.panel{overflow-x:hidden}
+.panel-body,.f,.box{min-width:0;max-width:100%}
+.field{min-width:0}
+.row2{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+.row3{grid-template-columns:repeat(3,minmax(0,1fr));align-items:start}
+.field{align-content:start}
+.field input,.field select,.field textarea{max-width:100%;min-width:0;font-size:16px}
+.field input[type=date],.field input[type=time]{-webkit-appearance:none;appearance:none;display:block;height:46px;min-height:46px;line-height:24px;text-align:left}
+.field input[type=date]::-webkit-date-and-time-value,.field input[type=time]::-webkit-date-and-time-value{text-align:left;margin:0}
+.f .seg,.box .seg{max-width:100%;overflow:hidden}
+.f .seg button,.box .seg button{flex:1 1 0;min-width:0;white-space:normal;line-height:1.2;padding:8px 10px}
+@media (max-width:380px){.row3{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .lien{color:var(--acc);font-weight:700;text-decoration:none;word-break:break-all}
 .check{display:flex;align-items:center;gap:10px;background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:10px 12px;min-height:44px;cursor:pointer}
 .check input{width:22px;height:22px;accent-color:var(--acc)}
