@@ -744,18 +744,12 @@ function renderAcheter(el) {
     corps += `<h3 class="group">${esc(gNom(g))} <small>${plur(its.length, 'article')}</small></h3><div class="colist">${its.map(x => ligneAchat(x)).join('')}</div>`;
   }
   const selBout = gs.length > 1 ? `<div class="tools"><select class="search" id="acBq" aria-label="Filtrer par boutique" style="flex:1"><option value="">🏬 Toutes les boutiques (${tousG.length})</option>${gs.slice().sort((a, b) => gNom(a).localeCompare(gNom(b), 'fr')).map(g => `<option value="${g === null ? '_' : esc(g)}"${(g === null ? '_' : g) === boutF ? ' selected' : ''}>${esc(gNom(g))} (${tousG.filter(x => x.g === g).length})</option>`).join('')}</select></div>` : '';
-  el.innerHTML = quiBar() + selBout + `<form class="addco" id="acAdd"><input id="acTxt" placeholder="Ajouter (ex. 2 l lait, ampoules E27…)" autocomplete="off" aria-label="Nouvel achat">
-      <select id="acDest" aria-label="Ajouter dans">${[['org', 'Organiseur'], ['recettes', 'Courses (recettes)'], ['cave', 'Vin à racheter (cave)']].map(([k, l]) => `<option value="${k}"${k === lsg('og-dest', 'org') ? ' selected' : ''}>${l}</option>`).join('')}</select>
-      <select id="acMag" aria-label="Boutique">${opts(MAG.map(m => [m.id, m.nom]), '', 'Boutique…')}</select>
-      <button class="btn pri" type="submit" aria-label="Ajouter">+</button></form>
+  el.innerHTML = quiBar() + selBout + `
     <div class="chips" role="group" aria-label="Origine">${[['tous', 'Tout'], ['org', '📋 Organiseur'], ['recettes', '🍳 Recettes'], ['cave', '🍷 Cave'], ['chats', '🐈 Chats']].map(([k, l]) => `<button class="chip" data-sf="${k}" aria-pressed="${srcF === k}">${l} <small>${cnt(k)}</small></button>`).join('')}</div>
     ${corps || `<div class="empty">${all.length ? 'Rien pour ce filtre.' : '<p>Rien à acheter pour l\'instant.</p><p>Cette liste regroupe tes achats, la liste de courses des recettes, les vins à racheter de la cave et les produits des chats bientôt épuisés.</p>'}</div>`}
     ${items.length ? `<div class="foot" style="margin-top:18px"><button class="btn" id="acShare">${I_SHARE}Partager la liste</button></div>` : ''}`;
   el.querySelectorAll('[data-sf]').forEach(b => b.onclick = () => { srcF = b.dataset.sf; render(); }); bindQui(render);
   if ($('acBq')) $('acBq').onchange = () => { boutF = $('acBq').value || null; lss('og-bout', boutF); render(); };
-  if (boutF && boutF !== '_' && MAG.some(m => m.id === boutF) && !$('acMag').value) $('acMag').value = boutF;
-  $('acDest').onchange = () => { lss('og-dest', $('acDest').value); };
-  $('acAdd').onsubmit = async e => { e.preventDefault(); const t = val('acTxt'); if (!t) return; try { await ajouterAchat(t, $('acDest').value, $('acMag').value || null); render(); $('acTxt') && $('acTxt').focus(); } catch (err) { fail(err); } };
   bindAchats(el, all);
   if ($('acShare')) $('acShare').onclick = () => partagerTexte('À acheter', [...new Set(items.map(x => x.g))]
     .map(g => `${gNom(g)}\n${items.filter(x => x.g === g).map(x => `☐ ${x.q ? x.q + ' ' : ''}${x.nom}`).join('\n')}`).join('\n\n'));
@@ -1170,16 +1164,10 @@ function renderListe(el, o) {
     if (its.length) corps += `${groupes.length ? `<h3 class="group">${esc(g || 'Divers')} <small>${its.filter(e => !e.fait).length}/${its.length}</small></h3>` : ''}<div class="colist">${its.map(ligne).join('')}</div>`;
   }
   const nf = E.filter(e => e.fait).length;
-  el.innerHTML = quiBar() + `<form class="addco" id="eAdd"><input id="eTxt" placeholder="Ajouter dans ${esc(o.nom)}" autocomplete="off" aria-label="Nouvel élément">
-      ${selRub('eGrp', o, lsg('og-grp-' + o.id, ''), { style: 'max-width:180px;flex:0 1 180px' })}
-      <button class="btn pri" type="submit" aria-label="Ajouter">+</button></form>
-    ${corps || `<div class="empty">${E.length ? 'Tout est fait 🎉' : `Onglet vide. Ajoute des éléments ci-dessus ; regroupe-les par rubrique si besoin.`}</div>`}
+  el.innerHTML = quiBar() + `
+    ${corps || `<div class="empty">${E.length ? 'Tout est fait 🎉' : `Onglet vide. Touche « + Ajouter » en bas pour créer un élément.`}</div>`}
     ${E.length ? `<div class="foot" style="margin-top:16px">${nf ? `<button class="btn" id="eMf">${mf ? 'Afficher' : 'Masquer'} les faits (${nf})</button><button class="btn" id="eReset">Tout décocher</button>` : ''}<button class="btn" id="eShare">${I_SHARE}Partager</button></div>` : ''}`;
-  bindRub('eGrp', o, closeSheet); bindQui(render);
-  $('eAdd').onsubmit = async e => {
-    e.preventDefault(); const t = val('eTxt'); if (!t) return;
-    try { const g = await lireRub('eGrp', o); lss('og-grp-' + o.id, g || ''); EL = [...EL, await ins('org_elements', { onglet_id: o.id, titre: t, groupe: g, ordre: E.length })]; saveCache(); render(); $('eTxt').focus(); } catch (err) { fail(err); }
-  };
+  bindQui(render);
   el.querySelectorAll('[data-ek]').forEach(b => b.onclick = async e => { e.stopPropagation(); const x = EL.find(y => y.id === b.dataset.ek); try { EL = rep(EL, await upd('org_elements', x.id, { fait: !x.fait, fait_le: x.fait ? null : today() })); saveCache(); render(); } catch (err) { fail(err); } });
   el.querySelectorAll('[data-ed]').forEach(b => b.onclick = async e => { e.stopPropagation(); try { await del('org_elements', b.dataset.ed); EL = EL.filter(y => y.id !== b.dataset.ed); saveCache(); render(); } catch (err) { fail(err); } });
   el.querySelectorAll('[data-el]').forEach(d => d.onclick = e => { if (e.target.closest('.cbox,.cdel')) return; elementForm(o, EL.find(y => y.id === d.dataset.el)); });
@@ -1236,14 +1224,11 @@ function renderIdees(el) {
     if (sans.length) corps += `<h3 class="group">Sans rappel <small>${sans.length}</small></h3><div class="colist">${sans.map(ligneIdee).join('')}</div>`;
   } else corps = f(faites).length ? `<div class="colist">${f(faites).sort((a, b) => (b.faite_le || '').localeCompare(a.faite_le || '')).map(ligneIdee).join('')}</div>` : '';
   el.innerHTML = seg('iSeg', [['actives', `Idées (${act.filter(quiOk).length})`], ['faites', `Faites (${faites.filter(quiOk).length})`]], ideeSub) + quiBar()
-    + `<form class="addco" id="iAdd"><input id="iTxt" placeholder="Noter une idée…" autocomplete="off" aria-label="Nouvelle idée"><button class="btn pri" type="submit" aria-label="Ajouter">+</button></form>`
     + `<div class="chips">${cats.length ? `<button class="chip" data-ic="" aria-pressed="${!ideeCat}">Toutes</button>${cats.map(c => `<button class="chip" data-ic="${esc(c)}" aria-pressed="${ideeCat === c}">${esc(c)}</button>`).join('')}` : ''}<button class="chip" id="iGer" title="Gérer les catégories">⚙︎ Catégories</button></div>`
-    + (corps || `<div class="empty">${ideeSub === 'actives' ? "<p>Note une idée en un mot, puis touche-la pour ajouter une catégorie, une note et un rappel à une date.</p><p>Le rappel arrive en notification (à activer dans les Réglages).</p>" : 'Aucune idée faite.'}</div>`);
+    + (corps || `<div class="empty">${ideeSub === 'actives' ? "<p>Touche « + Idée » en bas pour noter une idée, avec catégorie, note et rappel à une date.</p><p>Le rappel arrive en notification (à activer dans les Réglages).</p>" : 'Aucune idée faite.'}</div>`);
   bindSeg('iSeg', k => { ideeSub = k; render(); }); bindQui(render);
   el.querySelectorAll('[data-ic]').forEach(b => b.onclick = () => { ideeCat = b.dataset.ic || null; render(); });
   $('iGer').onclick = () => gererRubriques(ongletIdees(), closeSheet);
-  $('iAdd').onsubmit = async e => { e.preventDefault(); const t = val('iTxt'); if (!t) return;
-    try { const r = await ins('org_idees', { titre: t, categorie: ideeCat }); IDE = [r, ...IDE]; saveCache(); ideeForm(r, true); } catch (err) { fail(err); } };
   el.querySelectorAll('[data-ik]').forEach(b => b.onclick = async e => { e.stopPropagation(); const i = IDE.find(x => x.id === b.dataset.ik); const faite = i.statut !== 'faite';
     try { IDE = rep(IDE, await upd('org_idees', i.id, { statut: faite ? 'faite' : 'active', faite_le: faite ? today() : null })); saveCache(); render(); } catch (err) { fail(err); } });
   el.querySelectorAll('[data-ix]').forEach(b => b.onclick = e => { e.stopPropagation(); const i = IDE.find(x => x.id === b.dataset.ix);
