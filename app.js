@@ -103,7 +103,7 @@ function badge(o) {
 }
 function render() {
   if (!foyer) return;
-  $('sub').textContent = foyer.nom;
+  $('sub').hidden = true;   // pas de nom de foyer en en-tête (il vient de Mes chats)
   const o = onglet(); paintNav();
   const el = $('view'), fab = $('addBtn');
   fab.hidden = true;
