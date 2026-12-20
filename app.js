@@ -112,8 +112,8 @@ function render() {
   if (o.type === 'voyages') { renderVoyages(el); fabSet('Voyage', () => voyageForm()); }
   else if (o.type === 'achats') { renderAchats(el); if (achSub === 'acheter') fabSet('Article', () => nouvelAchatForm()); if (achSub === 'listes') fabSet('Liste', () => listeForm()); if (achSub === 'boutiques') fabSet('Boutique', () => boutiqueForm()); }
   else if (o.type === 'cadeaux') { renderCadeaux(el); fabSet('Cadeau', () => cadeauForm()); }
-  else if (o.type === 'idees') { renderIdees(el); fabSet('Idée', () => ideeForm({ categorie: ideeCat, pour: quiF || me.id }, true)); }
-  else { renderListe(el, o); fabSet('Ajouter', () => elementForm(o, { groupe: lsg('og-grp-' + o.id, '') || null, pour: quiF || me.id })); }
+  else if (o.type === 'idees') { renderIdees(el); fabSet('Idée', () => ideeForm({ categorie: ideeCat, pour: quiF || null }, true)); }
+  else { renderListe(el, o); fabSet('Ajouter', () => elementForm(o, { groupe: lsg('og-grp-' + o.id, '') || null, pour: quiF || null })); }
 }
 function fabSet(txt, fn) { $('addTxt').textContent = txt; $('addBtn').hidden = false; $('addBtn').onclick = fn; }
 const seg = (id, opts, cur) => `<div class="seg subseg" id="${id}" role="group">${opts.map(([k, l]) => `<button type="button" data-k="${k}" aria-pressed="${k === cur}">${l}</button>`).join('')}</div>`;
@@ -140,7 +140,7 @@ function quiBar() {
 function bindQui(refresh) {
   document.querySelectorAll('[data-qf]').forEach(b => b.onclick = () => { quiF = b.dataset.qf || null; lss('og-qui', quiF); refresh(); });
 }
-const selQui = (id, cur) => plusieurs() ? fld('Pour', `<select id="${id}">${membres.map(m => `<option value="${m.user_id}"${m.user_id === cur ? ' selected' : ''}>${esc((m.prenom || 'Membre') + (m.user_id === me.id ? ' (moi)' : ''))}</option>`).join('')}<option value=""${cur === null ? ' selected' : ''}>👥 Tout le foyer</option></select>`, 'Par défaut : celui qui saisit') : '';
+const selQui = (id, cur) => plusieurs() ? fld('Pour', `<select id="${id}"><option value=""${!cur ? ' selected' : ''}>👥 Tout le foyer</option>${membres.map(m => `<option value="${m.user_id}"${m.user_id === cur ? ' selected' : ''}>${esc((m.prenom || 'Membre') + (m.user_id === me.id ? ' (moi)' : ''))}</option>`).join('')}</select>`, 'Par défaut : tout le foyer') : '';
 const lireQui = (id, defaut) => $(id) ? ($(id).value || null) : defaut;
 
 /* ---------- fiche (panneau) ---------- */
@@ -525,7 +525,7 @@ function bindPrep(v) {
 function tacheForm(v, x) {
   openSheet('Préparatif', `<form class="f" id="ft">
     ${fld('Quoi', inp('t_t', x.titre, 'required'))}
-    ${selQui('t_q', x.pour === undefined ? me.id : x.pour)}
+    ${selQui('t_q', x.pour === undefined ? null : x.pour)}
     <div class="row2">${fld('Catégorie', `<select id="t_c">${Object.entries(CAT_T).map(([k, l]) => `<option value="${k}"${k === x.categorie ? ' selected' : ''}>${l}</option>`).join('')}</select>`)}
       ${fld('À faire avant le', `<input type="date" id="t_e" value="${esc(x.echeance || '')}">`)}</div>
     <div class="row2">${fld('Coût (€)', inpNum('t_px', x.cout, 'Facultatif'))}${fld('N° de réservation', inp('t_ref', x.reference))}</div>
@@ -879,7 +879,7 @@ function nouvelAchatForm() {
     ${fld('Article', inp('n_nom', '', 'required autocomplete="off"'))}
     <div class="row2" id="n_qF">${fld('Quantité', inpNum('n_q', null))}<span id="n_uF">${fld('Unité', inp('n_u', '', 'list="dlUn" placeholder="kg, l, pièces…"'))}</span></div>${dlist('dlUn', ['kg', 'g', 'l', 'cl', 'pièces', 'boîtes', 'sachets', 'paquets'])}
     ${fld('Boutique', `<select id="n_b">${opts(MAG.map(m => [m.id, (magIcone(m) ? magIcone(m) + ' ' : '') + m.nom]), bq, '—')}</select>`)}
-    <span id="n_orgF">${selQui('n_qui', quiF || me.id)}
+    <span id="n_orgF">${selQui('n_qui', quiF || null)}
       <div class="row2">${fld('Liste', `<select id="n_l">${opts(LI.filter(l => !l.archive).map(l => [l.id, nomListe(l)]), '', '—')}</select>`)}${fld('Prix (€)', inpNum('n_px', null))}</div>
       ${fld('Lien', inp('n_lien', '', 'type="url" inputmode="url" placeholder="https://"'))}</span>
     ${fld('Note', inp('n_n', ''))}
@@ -898,7 +898,7 @@ function nouvelAchatForm() {
     const nom = val('n_nom'), q = nval('n_q'), u = val('n_u'), mag = $('n_b').value || null, note = val('n_n');
     if (dest === 'recettes') RC = [...RC, await ins('rec_courses', { nom, quantite: q, unite: u, magasin_id: mag, note })];
     else if (dest === 'cave') CVA = [await ins('cave_achats', { libelle: nom, quantite: Math.max(1, Math.round(q || 1)), caviste_id: await cavisteDe(mag), note }), ...CVA];
-    else AC = [...AC, await ins('org_achats', { nom, quantite: q, unite: u, boutique_id: mag, liste_id: $('n_l').value || null, prix: nval('n_px'), lien: val('n_lien'), note, pour: lireQui('n_qui', me.id), secret: lireSecret('n_s', null) })];
+    else AC = [...AC, await ins('org_achats', { nom, quantite: q, unite: u, boutique_id: mag, liste_id: $('n_l').value || null, prix: nval('n_px'), lien: val('n_lien'), note, pour: lireQui('n_qui', null), secret: lireSecret('n_s', null) })];
     saveCache(); return true;
   };
   $('fn').onsubmit = async e => { e.preventDefault(); try { if (await enregistrer()) closeSheet(); } catch (err) { fail(err); } };
@@ -911,7 +911,7 @@ function achatForm(a, retour, defauts = {}) {
   openSheet(n ? 'Nouvel achat' : (a.fait ? 'Achat effectué' : 'À acheter'), `<form class="f" id="fo">
     ${a.origine && a.origine !== 'org' ? `<p class="status" style="margin:0">Trace d'un achat venant de : ${SRC[a.origine] || a.origine}.</p>` : ''}
     ${fld('Article', inp('o_nom', a.nom, 'required'))}
-    ${selQui('o_q', a.pour === undefined ? me.id : a.pour)}
+    ${selQui('o_q', a.pour === undefined ? null : a.pour)}
     <div class="row3">${fld('Quantité', inpNum('o_q', a.quantite))}${fld('Unité', inp('o_u', a.unite))}${fld('Prix (€)', inpNum('o_px', a.prix))}</div>
     <div class="row2">${fld('Boutique', `<select id="o_b">${opts(MAG.map(m => [m.id, m.nom]), a.boutique_id || '', '—')}</select>`)}
       ${fld('Liste', `<select id="o_l">${opts(LI.filter(l => !l.archive || l.id === a.liste_id).map(l => [l.id, nomListe(l)]), a.liste_id || '', '—')}</select>`)}</div>
@@ -925,7 +925,7 @@ function achatForm(a, retour, defauts = {}) {
   $('o_f').onchange = () => { $('o_dF').hidden = !$('o_f').checked; };
   $('fo').onsubmit = async e => {
     e.preventDefault(); const f = $('o_f').checked;
-    const row = { nom: val('o_nom'), secret: lireSecret('o_s', a), pour: lireQui('o_q', a.pour ?? me.id), quantite: nval('o_q'), unite: val('o_u'), prix: nval('o_px'), boutique_id: $('o_b').value || null, liste_id: $('o_l').value || null, lien: val('o_lien'), note: val('o_n'), fait: f, fait_le: f ? val('o_d') || today() : null };
+    const row = { nom: val('o_nom'), secret: lireSecret('o_s', a), pour: lireQui('o_q', a.pour ?? null), quantite: nval('o_q'), unite: val('o_u'), prix: nval('o_px'), boutique_id: $('o_b').value || null, liste_id: $('o_l').value || null, lien: val('o_lien'), note: val('o_n'), fait: f, fait_le: f ? val('o_d') || today() : null };
     try {
       const r = n ? await ins('org_achats', row) : await upd('org_achats', a.id, row); AC = rep(AC, r);
       if (cadeau && f && cadeau.statut === 'idee') CA = rep(CA, await upd('org_cadeaux', cadeau.id, { statut: 'achete', prix: cadeau.prix ?? row.prix }));
@@ -1192,7 +1192,7 @@ function elementForm(o, x) {
   const n = !x.id;
   openSheet(n ? 'Ajouter · ' + o.nom : o.nom, `<form class="f" id="fe">
     ${fld('Élément', inp('e_t', x.titre, 'required'))}
-    ${selQui('e_q', x.pour === undefined ? me.id : x.pour)}
+    ${selQui('e_q', x.pour === undefined ? null : x.pour)}
     <div class="row2">${fld('Rubrique', selRub('e_g', o, x.groupe))}${fld('Date', `<input type="date" id="e_d" value="${esc(x.date || '')}">`)}</div>
     <div class="row2">${fld('Montant (€)', inpNum('e_m', x.montant))}${fld('Lien', inp('e_l', x.lien, 'type="url" inputmode="url"'))}</div>
     ${x.lien ? `<p style="margin:0">${lnk(x.lien)}</p>` : ''}
@@ -1256,7 +1256,7 @@ async function ideeForm(i, nouvelle = false) {
   const sub = await currentSub().catch(() => null);
   openSheet(nouvelle ? 'Nouvelle idée' : 'Idée', `<form class="f" id="fi">
     ${fld('Idée', inp('i_t', i.titre, 'required'))}
-    ${selQui('i_q', i.pour === undefined ? me.id : i.pour)}
+    ${selQui('i_q', i.pour === undefined ? null : i.pour)}
     ${fld('Catégorie', selRub('i_c', ongletIdees(), i.categorie))}
     ${fld('Note', `<textarea id="i_n" placeholder="Détails, adresse, prix…">${esc(i.note || '')}</textarea>`)}
     ${fld('Lien', inp('i_l', i.lien, 'type="url" inputmode="url" placeholder="https://"'))}${i.lien ? `<p style="margin:0">${lnk(i.lien)}</p>` : ''}
@@ -1273,7 +1273,7 @@ async function ideeForm(i, nouvelle = false) {
   document.querySelectorAll('[data-rj]').forEach(b => b.onclick = () => { $('i_d').value = b.dataset.rj ? plusJours(+b.dataset.rj) : ''; if (!b.dataset.rj) $('i_h').value = ''; });
   document.querySelectorAll('#i_pour button').forEach(b => b.onclick = () => { pour = b.dataset.p; document.querySelectorAll('#i_pour button').forEach(x => x.setAttribute('aria-pressed', x === b)); });
   bindRub('i_c', ongletIdees(), () => ideeForm((i.id && IDE.find(x => x.id === i.id)) || i, !i.id));
-  const lire = () => { const f = $('i_f').checked; return { titre: val('i_t'), secret: lireSecret('i_s', i), pour: lireQui('i_q', i.pour ?? me.id), note: val('i_n'), lien: val('i_l'), rappel_le: val('i_d'), rappel_heure: val('i_h'), rappel_pour: pour,
+  const lire = () => { const f = $('i_f').checked; return { titre: val('i_t'), secret: lireSecret('i_s', i), pour: lireQui('i_q', i.pour ?? null), note: val('i_n'), lien: val('i_l'), rappel_le: val('i_d'), rappel_heure: val('i_h'), rappel_pour: pour,
     statut: f ? 'faite' : 'active', faite_le: f ? (i.faite_le || today()) : null }; };
   const sauver = async () => { if (!$('fi').reportValidity()) return null; const row = { ...lire(), categorie: await lireRub('i_c', ongletIdees()) }; const r = i.id ? await upd('org_idees', i.id, row) : await ins('org_idees', row); i = r; IDE = rep(IDE, r); saveCache(); return r; };
   $('fi').onsubmit = async e => { e.preventDefault(); try { const r = await sauver(); if (r) { closeSheet(); if (r.rappel_le && !sub) toast('Pense à activer les notifications dans les Réglages'); } } catch (err) { fail(err); } };
