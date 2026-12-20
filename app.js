@@ -40,7 +40,7 @@ const I_SHARE = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="curre
 
 /* ---------- état ---------- */
 let me = null, foyer = null, membres = [];
-let ON = [], VY = [], VT = [], SA = [], AF = [], LI = [], AC = [], CA = [], EL = [];      // organiseur
+let ON = [], VY = [], VT = [], SA = [], AF = [], LI = [], AC = [], CA = [], EL = [], IDE = [];      // organiseur
 let MAG = [], RC = [], CVA = [], CVV = [], CVS = [], PD = [];                           // passerelles : recettes, cave, chats
 let PV = [], PZ = [], MB = [];                                                          // carnet de plongée : voyages, zones, mes carnets
 let view = lsg('og-view', null);
@@ -58,34 +58,34 @@ async function upd(t, id, patch) { const r = await sb.from(t).update(patch).eq('
 async function del(t, id) { const r = await sb.from(t).delete().eq('id', id); if (r.error) throw r.error; }
 const rep = (arr, row) => arr.some(x => x.id === row.id) ? arr.map(x => x.id === row.id ? row : x) : [...arr, row];
 
-function saveCache() { lss(CACHE, { uid: me && me.id, foyer, membres, ON, VY, VT, SA, AF, LI, AC, CA, EL, MAG, RC, CVA, CVV, CVS, PD, PV, PZ, MB }); }
+function saveCache() { lss(CACHE, { uid: me && me.id, foyer, membres, ON, VY, VT, SA, AF, LI, AC, CA, EL, IDE, MAG, RC, CVA, CVV, CVS, PD, PV, PZ, MB }); }
 async function load() {
   const q = (t, sel = '*') => sb.from(t).select(sel);
   const res = await Promise.all([
     q('foyer_membres'), q('org_onglets').order('ordre'), q('org_voyages').order('date_debut', { ascending: true, nullsFirst: false }),
     q('org_voyage_taches').order('ordre').order('created_at'), q('org_sacs').order('ordre').order('created_at'), q('org_affaires').order('ordre').order('created_at'),
     q('org_listes').order('created_at', { ascending: false }), q('org_achats').order('created_at'), q('org_cadeaux').order('created_at', { ascending: false }),
-    q('org_elements').order('ordre').order('created_at'),
+    q('org_elements').order('ordre').order('created_at'), q('org_idees').order('created_at', { ascending: false }),
     q('rec_magasins').order('ordre').order('created_at'), q('rec_courses').order('created_at'),
     q('cave_achats').order('created_at', { ascending: false }).limit(500), q('cave_vins', 'id,nom,domaine,millesime,quantite,couleur,caviste_id'), q('cave_cavistes').order('nom'),
     q('chat_produits').eq('actif', true).order('nom'),
     q('docs', 'carnet_id,doc_id,data,updated_at').eq('collection', 'voyages'), q('docs', 'carnet_id,doc_id,data').eq('collection', 'zones'), q('membres', 'carnet_id,role').eq('user_id', me.id)]);
-  const [m, on, vy, vt, sa, af, li, ac, ca, el, mag, rc, cva, cvv, cvs, pd, pv, pz, mb] = res;
+  const [m, on, vy, vt, sa, af, li, ac, ca, el, ide, mag, rc, cva, cvv, cvs, pd, pv, pz, mb] = res;
   const orgErr = [on, vy, vt, sa, af, li, ac, ca, el, m].find(x => x.error);
   if (orgErr) { console.warn(orgErr.error); if (!ON.length) toast('Chargement impossible : ' + orgErr.error.message); return; }
-  membres = m.data; ON = on.data; VY = vy.data; VT = vt.data; SA = sa.data; AF = af.data; LI = li.data; AC = ac.data; CA = ca.data; EL = el.data;
+  membres = m.data; ON = on.data; VY = vy.data; VT = vt.data; SA = sa.data; AF = af.data; LI = li.data; AC = ac.data; CA = ca.data; EL = el.data; IDE = ide.error ? IDE : ide.data;
   // passerelles : une app absente ne bloque pas l'organiseur
   MAG = mag.error ? MAG : mag.data; RC = rc.error ? RC : rc.data;
   CVA = cva.error ? CVA : cva.data; CVV = cvv.error ? CVV : cvv.data; CVS = cvs.error ? CVS : cvs.data; PD = pd.error ? PD : pd.data;
   PV = pv.error ? PV : pv.data; PZ = pz.error ? PZ : pz.data; MB = mb.error ? MB : mb.data;
   if (!ON.length) await ongletsParDefaut();
   await syncDatesPlongee();
-  saveCache(); render(); lienEntrant();
+  saveCache(); render(); lienEntrant(); lienIdee();
 }
 async function ongletsParDefaut() {
   try { ON = await insMany('org_onglets', [
     { nom: 'Voyages', icone: '✈️', type: 'voyages', ordre: 0 }, { nom: 'Achats', icone: '🛒', type: 'achats', ordre: 1 },
-    { nom: 'Cadeaux', icone: '🎁', type: 'cadeaux', ordre: 2 }]); ON.sort((a, b) => a.ordre - b.ordre); } catch (e) { fail(e); }
+    { nom: 'Cadeaux', icone: '🎁', type: 'cadeaux', ordre: 2 }, { nom: 'Idées', icone: '💡', type: 'idees', ordre: 3 }]); ON.sort((a, b) => a.ordre - b.ordre); } catch (e) { fail(e); }
 }
 
 /* ---------- navigation par onglets ---------- */
@@ -97,7 +97,7 @@ function paintNav() {
   $('nav').querySelectorAll('button').forEach(b => b.onclick = () => { view = b.dataset.v; lss('og-view', view); $('scroller').scrollTop = 0; render(); });
 }
 function badge(o) {
-  const n = o.type === 'achats' ? aAcheter().length : o.type === 'liste' ? EL.filter(e => e.onglet_id === o.id && !e.fait).length : 0;
+  const n = o.type === 'achats' ? aAcheter().length : o.type === 'idees' ? IDE.filter(ideeDue).length : o.type === 'liste' ? EL.filter(e => e.onglet_id === o.id && !e.fait).length : 0;
   return n ? `<span class="nbadge">${n}</span>` : '';
 }
 function render() {
@@ -111,6 +111,7 @@ function render() {
   if (o.type === 'voyages') { renderVoyages(el); fabSet('Voyage', () => voyageForm()); }
   else if (o.type === 'achats') { renderAchats(el); if (achSub === 'listes') fabSet('Liste', () => listeForm()); if (achSub === 'boutiques') fabSet('Boutique', () => boutiqueForm()); }
   else if (o.type === 'cadeaux') { renderCadeaux(el); fabSet('Cadeau', () => cadeauForm()); }
+  else if (o.type === 'idees') renderIdees(el);
   else renderListe(el, o);
 }
 function fabSet(txt, fn) { $('addTxt').textContent = txt; $('addBtn').hidden = false; $('addBtn').onclick = fn; }
@@ -1136,11 +1137,126 @@ function elementForm(o, x) {
 }
 
 /* ================= RÉGLAGES ================= */
-const TYPES = { voyages: 'Voyages', achats: 'Achats', cadeaux: 'Cadeaux', liste: 'Liste libre' };
-function openSettings() {
+/* ================= IDÉES (avec rappel à une date) ================= */
+const CAT_I = ['Cadeau', 'Sortie', 'Voyage', 'Maison', 'Travaux', 'Recette', 'Achat', 'Lecture / film', 'Autre'];
+let ideeSub = 'actives', ideeCat = null;
+const heureDefaut = () => String((foyer && foyer.heure_rappel) || '08:00').slice(0, 5);
+const ideeDue = i => i.statut === 'active' && i.rappel_le && (i.rappel_le < today() || (i.rappel_le === today() && (i.rappel_heure ? i.rappel_heure.slice(0, 5) : heureDefaut()) <= new Date().toTimeString().slice(0, 5)));
+const rappelTxt = i => i.rappel_le ? `🔔 ${quandTxt(i.rappel_le)}${i.rappel_heure ? ' à ' + i.rappel_heure.slice(0, 5).replace(':', ' h ') : ''}${i.rappel_pour === 'foyer' ? ' · foyer' : ''}` : '';
+function ligneIdee(i) {
+  const due = ideeDue(i);
+  const info = [i.categorie, i.statut === 'faite' ? (i.faite_le ? 'faite le ' + fmtCourt(i.faite_le) : 'faite') : rappelTxt(i), i.note].filter(Boolean).join(' · ');
+  return `<div class="co${i.statut === 'faite' ? ' done' : ''}" data-id="${i.id}"><button class="cbox" data-ik="${i.id}" aria-label="${i.statut === 'faite' ? 'Réactiver' : 'Marquer comme faite'} : ${esc(i.titre)}">${i.statut === 'faite' ? '✓' : ''}</button>
+    <div class="cbody"><div>${esc(i.titre)}</div>${info ? `<small${due ? ' style="color:var(--red)"' : ''}>${esc(info)}</small>` : ''}</div><span></span>
+    <button class="cdel" data-ix="${i.id}" aria-label="Supprimer ${esc(i.titre)}">✕</button></div>`;
+}
+function renderIdees(el) {
+  const act = IDE.filter(i => i.statut === 'active'), faites = IDE.filter(i => i.statut === 'faite');
+  const cats = uniq(IDE.map(i => i.categorie)).sort((a, b) => a.localeCompare(b, 'fr'));
+  if (ideeCat && !cats.includes(ideeCat)) ideeCat = null;
+  const f = l => l.filter(i => !ideeCat || i.categorie === ideeCat);
+  let corps = '';
+  if (ideeSub === 'actives') {
+    const L = f(act), dues = L.filter(ideeDue).sort((a, b) => a.rappel_le.localeCompare(b.rappel_le));
+    const prochaines = L.filter(i => i.rappel_le && !ideeDue(i)).sort((a, b) => (a.rappel_le + (a.rappel_heure || '')).localeCompare(b.rappel_le + (b.rappel_heure || '')));
+    const sans = L.filter(i => !i.rappel_le).sort((a, b) => b.created_at.localeCompare(a.created_at));
+    if (dues.length) corps += `<h3 class="group" style="color:var(--red)">🔔 À revoir maintenant <small>${dues.length}</small></h3><div class="colist">${dues.map(ligneIdee).join('')}</div>`;
+    if (prochaines.length) corps += `<h3 class="group">Prochains rappels <small>${prochaines.length}</small></h3><div class="colist">${prochaines.map(ligneIdee).join('')}</div>`;
+    if (sans.length) corps += `<h3 class="group">Sans rappel <small>${sans.length}</small></h3><div class="colist">${sans.map(ligneIdee).join('')}</div>`;
+  } else corps = f(faites).length ? `<div class="colist">${f(faites).sort((a, b) => (b.faite_le || '').localeCompare(a.faite_le || '')).map(ligneIdee).join('')}</div>` : '';
+  el.innerHTML = seg('iSeg', [['actives', `Idées (${act.length})`], ['faites', `Faites (${faites.length})`]], ideeSub)
+    + `<form class="addco" id="iAdd"><input id="iTxt" placeholder="Noter une idée…" autocomplete="off" aria-label="Nouvelle idée"><button class="btn pri" type="submit" aria-label="Ajouter">+</button></form>`
+    + (cats.length > 1 ? `<div class="chips"><button class="chip" data-ic="" aria-pressed="${!ideeCat}">Toutes</button>${cats.map(c => `<button class="chip" data-ic="${esc(c)}" aria-pressed="${ideeCat === c}">${esc(c)}</button>`).join('')}</div>` : '')
+    + (corps || `<div class="empty">${ideeSub === 'actives' ? "<p>Note une idée en un mot, puis touche-la pour ajouter une catégorie, une note et un rappel à une date.</p><p>Le rappel arrive en notification (à activer dans les Réglages).</p>" : 'Aucune idée faite.'}</div>`);
+  bindSeg('iSeg', k => { ideeSub = k; render(); });
+  el.querySelectorAll('[data-ic]').forEach(b => b.onclick = () => { ideeCat = b.dataset.ic || null; render(); });
+  $('iAdd').onsubmit = async e => { e.preventDefault(); const t = val('iTxt'); if (!t) return;
+    try { const r = await ins('org_idees', { titre: t, categorie: ideeCat }); IDE = [r, ...IDE]; saveCache(); ideeForm(r, true); } catch (err) { fail(err); } };
+  el.querySelectorAll('[data-ik]').forEach(b => b.onclick = async e => { e.stopPropagation(); const i = IDE.find(x => x.id === b.dataset.ik); const faite = i.statut !== 'faite';
+    try { IDE = rep(IDE, await upd('org_idees', i.id, { statut: faite ? 'faite' : 'active', faite_le: faite ? today() : null })); saveCache(); render(); } catch (err) { fail(err); } });
+  el.querySelectorAll('[data-ix]').forEach(b => b.onclick = e => { e.stopPropagation(); const i = IDE.find(x => x.id === b.dataset.ix);
+    confirmer("Supprimer l'idée", `Supprimer « <b>${esc(i.titre)}</b> » ?`, 'Supprimer', async () => { await del('org_idees', i.id); IDE = IDE.filter(x => x.id !== i.id); saveCache(); closeSheet(); }); });
+  el.querySelectorAll('[data-id]').forEach(d => d.onclick = e => { if (e.target.closest('.cbox,.cdel')) return; ideeForm(IDE.find(x => x.id === d.dataset.id)); });
+}
+const plusJours = n => new Date(Date.now() + n * 864e5).toLocaleDateString('sv-SE');
+async function ideeForm(i, nouvelle = false) {
+  i = i || {};
+  let pour = i.rappel_pour || 'moi';
+  const sub = await currentSub().catch(() => null);
+  openSheet(nouvelle ? 'Nouvelle idée' : 'Idée', `<form class="f" id="fi">
+    ${fld('Idée', inp('i_t', i.titre, 'required'))}
+    ${fld('Catégorie', inp('i_c', i.categorie, 'list="dlCatI" placeholder="ex. Sortie, Cadeau, Maison…"'))}${dlist('dlCatI', CAT_I.concat(IDE.map(x => x.categorie)))}
+    ${fld('Note', `<textarea id="i_n" placeholder="Détails, adresse, prix…">${esc(i.note || '')}</textarea>`)}
+    ${fld('Lien', inp('i_l', i.lien, 'type="url" inputmode="url" placeholder="https://"'))}${i.lien ? `<p style="margin:0">${lnk(i.lien)}</p>` : ''}
+    <div class="box" style="margin:4px 0 0"><h3>🔔 Rappel</h3>
+      <div class="qadd" style="margin:0 0 10px">${[['Demain', 1], ['Dans 1 semaine', 7], ['Dans 1 mois', 30], ['Dans 3 mois', 91], ['Dans 1 an', 365]].map(([l, n]) => `<button type="button" data-rj="${n}">${l}</button>`).join('')}<button type="button" data-rj="">Aucun</button></div>
+      <div class="row2">${fld('Le', `<input type="date" id="i_d" value="${esc(i.rappel_le || '')}">`)}${fld('À', `<input type="time" id="i_h" value="${esc((i.rappel_heure || '').slice(0, 5))}">`, `Vide : ${heureDefaut().replace(':', ' h ')}`)}</div>
+      <div class="seg" id="i_pour" role="group" style="margin-top:8px"><button type="button" data-p="moi" aria-pressed="${pour === 'moi'}">Me prévenir</button><button type="button" data-p="foyer" aria-pressed="${pour === 'foyer'}">Prévenir tout le foyer</button></div>
+      ${i.rappel_envoye_le ? `<p class="status">Rappel envoyé le ${fmtDate(i.rappel_envoye_le.slice(0, 10))}. Change la date pour être rappelé à nouveau.</p>` : ''}
+      ${!sub ? '<p class="status">⚠︎ Notifications pas activées sur cet appareil : Réglages → Notifications.</p>' : ''}</div>
+    <label class="check"><input type="checkbox" id="i_f"${i.statut === 'faite' ? ' checked' : ''}><span>Faite</span></label>
+    <div class="foot" style="justify-content:flex-start"><button class="btn" type="button" id="i_ach">🛒 Aux achats</button><button class="btn" type="button" id="i_cad">🎁 En cadeau</button>
+      <span class="spacer"></span><button class="btn pri" type="submit">Enregistrer</button></div></form>`);
+  document.querySelectorAll('[data-rj]').forEach(b => b.onclick = () => { $('i_d').value = b.dataset.rj ? plusJours(+b.dataset.rj) : ''; if (!b.dataset.rj) $('i_h').value = ''; });
+  document.querySelectorAll('#i_pour button').forEach(b => b.onclick = () => { pour = b.dataset.p; document.querySelectorAll('#i_pour button').forEach(x => x.setAttribute('aria-pressed', x === b)); });
+  const lire = () => { const f = $('i_f').checked; return { titre: val('i_t'), categorie: val('i_c'), note: val('i_n'), lien: val('i_l'), rappel_le: val('i_d'), rappel_heure: val('i_h'), rappel_pour: pour,
+    statut: f ? 'faite' : 'active', faite_le: f ? (i.faite_le || today()) : null }; };
+  const sauver = async () => { if (!$('fi').reportValidity()) return null; const r = await upd('org_idees', i.id, lire()); IDE = rep(IDE, r); saveCache(); return r; };
+  $('fi').onsubmit = async e => { e.preventDefault(); try { const r = await sauver(); if (r) { closeSheet(); if (r.rappel_le && !sub) toast('Pense à activer les notifications dans les Réglages'); } } catch (err) { fail(err); } };
+  $('i_ach').onclick = async () => { try { const r = await sauver(); if (!r) return; await ajouterAchat(r.titre, 'org', null, { note: r.note, lien: r.lien }); toast("Ajouté à la liste d'achats"); closeSheet(); } catch (err) { fail(err); } };
+  $('i_cad').onclick = async () => { try { const r = await sauver(); if (!r) return; cadeauForm(null, { objet: r.titre, note: r.note, lien: r.lien }); } catch (err) { fail(err); } };
+}
+
+/* ---------- notifications (rappels des idées) ---------- */
+const pushOk = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const b64 = s => { const p = '='.repeat((4 - s.length % 4) % 4), r = atob((s + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from([...r].map(c => c.charCodeAt(0))); };
+const swReady = () => Promise.race([navigator.serviceWorker.ready, new Promise((_, rej) => setTimeout(() => rej(new Error("Service de l'app pas encore prêt, réessayez dans un instant.")), 4000))]);
+async function currentSub() { if (!pushOk()) return null; try { const reg = await navigator.serviceWorker.getRegistration(); return reg ? await reg.pushManager.getSubscription() : null; } catch { return null; } }
+async function enablePush() {
+  if (!pushOk()) throw new Error(isIOS && !standalone() ? "Sur iPhone/iPad, ajoute d'abord l'app à l'écran d'accueil (Partager → Sur l'écran d'accueil), puis ouvre-la depuis l'icône." : 'Ce navigateur ne gère pas les notifications.');
+  const perm = await Notification.requestPermission();
+  if (perm !== 'granted') throw new Error("Notifications refusées : autorise-les dans les réglages de l'appareil pour « Organiseur ».");
+  const { data: key, error } = await sb.rpc('vapid_public'); if (error || !key) throw error || new Error('Clé de notification introuvable');
+  const reg = await swReady();
+  let s = await reg.pushManager.getSubscription();
+  if (!s) s = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64(key) });
+  const j = s.toJSON(), dev = isIOS ? (/iPhone/.test(navigator.userAgent) ? 'iPhone' : 'iPad') : /Android/.test(navigator.userAgent) ? 'Android' : /Mac/.test(navigator.userAgent) ? 'Mac' : 'Ordinateur';
+  const r = await sb.from('org_push_abonnements').upsert({ endpoint: j.endpoint, user_id: me.id, p256dh: j.keys.p256dh, auth: j.keys.auth, appareil: dev }); if (r.error) throw r.error;
+}
+async function disablePush() { const s = await currentSub(); if (!s) return; await sb.from('org_push_abonnements').delete().eq('endpoint', s.endpoint); await s.unsubscribe(); }
+async function boxNotifs() {
+  const s = await currentSub().catch(() => null);
+  return `<div class="box"><h3>🔔 Notifications sur cet appareil</h3>
+    <p>${s ? 'Activées : les rappels de tes idées arrivent ici.' : 'Pour recevoir les rappels des idées à la date choisie.'}
+    ${!pushOk() && isIOS && !standalone() ? "<br><b>Sur iPhone/iPad :</b> Partager → « Sur l'écran d'accueil », puis ouvre l'app depuis l'icône pour activer." : ''}</p>
+    <div class="foot" style="justify-content:flex-start">${s ? '<button class="btn" id="pTest">Envoyer un test</button><button class="btn danger" id="pOff">Désactiver</button>' : '<button class="btn pri" id="pOn">Activer les notifications</button>'}</div>
+    <p class="status" id="pSt"></p></div>`;
+}
+function bindNotifs() {
+  const st = m => { if ($('pSt')) $('pSt').textContent = m; };
+  if ($('pOn')) $('pOn').onclick = async () => { st('Activation…'); try { await enablePush(); openSettings(); toast('Notifications activées'); } catch (e) { st(e.message); } };
+  if ($('pOff')) $('pOff').onclick = async () => { try { await disablePush(); openSettings(); } catch (e) { st(e.message); } };
+  if ($('pTest')) $('pTest').onclick = async () => { st('Envoi…'); const { data, error } = await sb.functions.invoke('organiseur-rappels', { body: {} });
+    st(error ? 'Échec : ' + error.message : data && data.envoyees ? 'Notification envoyée.' : "Aucun appareil n'a reçu la notification."); };
+}
+let ideeLien = false;
+function lienIdee() {   // ouverture depuis une notification : …/organiseur/#idee=<id>
+  const m = location.hash.match(/^#idee=(.+)$/); if (!m || ideeLien) return; ideeLien = true;
+  history.replaceState(null, '', location.pathname + location.search);
+  const o = ON.find(x => x.type === 'idees'); if (o) { view = o.id; lss('og-view', view); render(); }
+  const i = IDE.find(x => x.id === m[1]); if (i) ideeForm(i);
+}
+if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => { if (e.data && e.data.url) { const h = new URL(e.data.url).hash; if (h) { location.hash = h; ideeLien = false; lienIdee(); } } });
+
+const TYPES = { voyages: 'Voyages', achats: 'Achats', cadeaux: 'Cadeaux', idees: 'Idées', liste: 'Liste libre' };
+async function openSettings() {
+  const notifs = await boxNotifs();
   const moi = membres.find(m => m.user_id === me.id) || {};
   const ons = ON.slice().sort((a, b) => a.ordre - b.ordre);
   openSheet('Réglages', `
+    ${notifs}
     <div class="box"><h3>Onglets</h3><p>Renomme, change l'icône (un emoji), masque ou réordonne. Les onglets « Liste libre » servent à tout le reste : bricolage, idées de sorties, entretien de la maison…</p>
       ${ons.map((o, i) => `<div class="tabrow" data-on="${o.id}"><input class="em" data-k="icone" value="${esc(o.icone || '')}" aria-label="Icône de ${esc(o.nom)}" maxlength="4">
         <input data-k="nom" value="${esc(o.nom)}" aria-label="Nom de l'onglet" title="${TYPES[o.type]}">
@@ -1148,7 +1264,7 @@ function openSettings() {
         <span><button class="iconbtn" data-up="${o.id}" aria-label="Monter"${i ? '' : ' disabled'}>↑</button><button class="iconbtn" data-dn="${o.id}" aria-label="Descendre"${i < ons.length - 1 ? '' : ' disabled'}>↓</button></span>
         ${o.type === 'liste' ? `<span><button class="iconbtn" data-od="${o.id}" aria-label="Dupliquer ${esc(o.nom)}" title="Dupliquer">⧉</button><button class="iconbtn" data-ox="${o.id}" aria-label="Supprimer ${esc(o.nom)}" title="Supprimer">🗑</button></span>` : '<span class="mini">' + TYPES[o.type] + '</span>'}</div>`).join('')}
       <form class="addco" id="oNew" style="margin-top:10px"><input id="oIc" class="em" style="max-width:64px;text-align:center" placeholder="📋" maxlength="4" aria-label="Icône"><input id="oNom" placeholder="Nouvel onglet (ex. Bricolage)" aria-label="Nom du nouvel onglet">
-        <select id="oType" aria-label="Type">${['liste', 'voyages', 'achats', 'cadeaux'].filter(t => t === 'liste' || !ON.some(o => o.type === t)).map(t => `<option value="${t}">${TYPES[t]}</option>`).join('')}</select><button class="btn pri" type="submit">Ajouter</button></form></div>
+        <select id="oType" aria-label="Type">${['liste', 'idees', 'voyages', 'achats', 'cadeaux'].filter(t => t === 'liste' || !ON.some(o => o.type === t)).map(t => `<option value="${t}">${TYPES[t]}</option>`).join('')}</select><button class="btn pri" type="submit">Ajouter</button></form></div>
     <div class="box"><h3>Applications reliées</h3><p>Les achats lisent et mettent à jour la liste de courses et les magasins des recettes, les vins à racheter de la cave et les stocks de Mes chats.</p>
       <div class="foot" style="justify-content:flex-start"><a class="btn" href="${APPS.cave}" target="_blank" rel="noopener">🍷 Cave</a><a class="btn" href="${APPS.recettes}" target="_blank" rel="noopener">🍳 Recettes</a><a class="btn" href="${APPS.chats}" target="_blank" rel="noopener">🐈 Mes chats</a></div></div>
     <div class="box"><h3>Foyer : ${esc(foyer.nom)}</h3>
@@ -1181,15 +1297,16 @@ function openSettings() {
       saveCache(); openSettings(); paintNav(); toast('Onglet dupliqué (éléments décochés)'); } catch (e) { fail(e); } });
   $('oNew').onsubmit = async e => {
     e.preventDefault(); const t = $('oType').value, nom = val('oNom') || (t !== 'liste' ? TYPES[t] : null); if (!nom) return;
-    try { const no = await ins('org_onglets', { nom, icone: val('oIc') || { liste: '📋', voyages: '✈️', achats: '🛒', cadeaux: '🎁' }[t], type: t, ordre: ON.length }); ON = [...ON, no]; view = no.id; lss('og-view', view); saveCache(); closeSheet(); }
+    try { const no = await ins('org_onglets', { nom, icone: val('oIc') || { liste: '📋', idees: '💡', voyages: '✈️', achats: '🛒', cadeaux: '🎁' }[t], type: t, ordre: ON.length }); ON = [...ON, no]; view = no.id; lss('og-view', view); saveCache(); closeSheet(); }
     catch (err) { fail(err); }
   };
   $('mPrenom').onchange = async () => { const v = $('mPrenom').value.trim() || null; const { error } = await sb.from('foyer_membres').update({ prenom: v }).eq('foyer_id', foyer.id).eq('user_id', me.id); if (error) return fail(error); membres = membres.map(m => m.user_id === me.id ? { ...m, prenom: v } : m); saveCache(); };
+  bindNotifs();
   $('logout').onclick = async () => { await sb.auth.signOut(); localStorage.removeItem(CACHE); location.reload(); };
 }
 
 /* ---------- temps réel : tout changement fait dans une app du foyer arrive ici tout de suite ---------- */
-const TABLES_RT = ['org_onglets', 'org_voyages', 'org_voyage_taches', 'org_sacs', 'org_affaires', 'org_listes', 'org_achats', 'org_cadeaux', 'org_elements',
+const TABLES_RT = ['org_idees', 'org_onglets', 'org_voyages', 'org_voyage_taches', 'org_sacs', 'org_affaires', 'org_listes', 'org_achats', 'org_cadeaux', 'org_elements',
   'rec_magasins', 'rec_courses', 'cave_achats', 'cave_vins', 'cave_cavistes', 'chat_produits', 'docs'];
 let rtCh = null, rtT = null;
 function tempsReel() {
@@ -1277,7 +1394,7 @@ function start(session) {
   if (me && me.id === session.user.id) return;
   me = session.user;
   const c = lsg(CACHE, null);
-  if (c && c.uid === me.id && c.foyer) { ({ foyer, membres = [], ON = [], VY = [], VT = [], SA = [], AF = [], LI = [], AC = [], CA = [], EL = [], MAG = [], RC = [], CVA = [], CVV = [], CVS = [], PD = [], PV = [], PZ = [], MB = [] } = c); showApp(); }
+  if (c && c.uid === me.id && c.foyer) { ({ foyer, membres = [], ON = [], VY = [], VT = [], SA = [], AF = [], LI = [], AC = [], CA = [], EL = [], IDE = [], MAG = [], RC = [], CVA = [], CVV = [], CVS = [], PD = [], PV = [], PZ = [], MB = [] } = c); showApp(); }
   enter();
 }
 // au retour dans l'app, on relit tout (les autres apps ont pu changer la liste de courses, la cave ou les stocks)
