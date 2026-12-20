@@ -118,6 +118,25 @@ function fabSet(txt, fn) { $('addTxt').textContent = txt; $('addBtn').hidden = f
 const seg = (id, opts, cur) => `<div class="seg subseg" id="${id}" role="group">${opts.map(([k, l]) => `<button type="button" data-k="${k}" aria-pressed="${k === cur}">${l}</button>`).join('')}</div>`;
 const bindSeg = (id, fn) => document.querySelectorAll(`#${id} button`).forEach(b => b.onclick = () => fn(b.dataset.k));
 
+/* ---------- personne concernée (« pour ») et filtre par personne ---------- */
+let quiF = lsg('og-qui', null);               // null = tout le monde
+const plusieurs = () => membres.length > 1;
+const prenom = uid => uid ? ((membres.find(m => m.user_id === uid) || {}).prenom || 'Membre') : 'Foyer';
+// un élément « pour tout le foyer » (pour vide) reste visible quel que soit le filtre
+const quiOk = x => !quiF || !x || !x.pour || x.pour === quiF;
+const pastille = x => plusieurs() && x && 'pour' in x ? `<span class="src ${x.pour === (me && me.id) ? 'org' : x.pour ? 'cadeau' : 'recettes'}">${esc(prenom(x.pour))}</span>` : '';
+function quiBar() {
+  if (!plusieurs()) return '';
+  if (quiF && !membres.some(m => m.user_id === quiF)) quiF = null;
+  return `<div class="chips qui" role="group" aria-label="Pour qui">${[[null, '👥 Tout le monde'], ...membres.map(m => [m.user_id, '👤 ' + (m.prenom || 'Membre') + (m.user_id === me.id ? ' (moi)' : '')])]
+    .map(([id, l]) => `<button class="chip" data-qf="${id || ''}" aria-pressed="${(quiF || null) === id}">${esc(l)}</button>`).join('')}</div>`;
+}
+function bindQui(refresh) {
+  document.querySelectorAll('[data-qf]').forEach(b => b.onclick = () => { quiF = b.dataset.qf || null; lss('og-qui', quiF); refresh(); });
+}
+const selQui = (id, cur) => plusieurs() ? fld('Pour', `<select id="${id}">${membres.map(m => `<option value="${m.user_id}"${m.user_id === cur ? ' selected' : ''}>${esc((m.prenom || 'Membre') + (m.user_id === me.id ? ' (moi)' : ''))}</option>`).join('')}<option value=""${cur === null ? ' selected' : ''}>👥 Tout le foyer</option></select>`, 'Par défaut : celui qui saisit') : '';
+const lireQui = (id, defaut) => $(id) ? ($(id).value || null) : defaut;
+
 /* ---------- fiche (panneau) ---------- */
 let sheetKey = null;
 function openSheet(title, body, { back = null, actions = '', key = null } = {}) {
@@ -292,9 +311,9 @@ function renderVoyages(el) {
   const afaire = avenir.flatMap(tachesU).filter(u => !u.fait);
   if (voySub === 'afaire') {
     el.innerHTML = seg('vSeg', [['afaire', `À faire (${afaire.length})`], ['avenir', `À venir (${avenir.length})`], ['passes', `Passés (${passes.length})`], ['modeles', `Modèles (${modeles.length})`]], voySub)
-      + (afaire.length ? `<p class="mini" style="margin-top:0">Toutes les choses à faire des voyages à venir, de la plus urgente à la moins pressée. Coche directement ici.</p>${parDate(afaire, u => ligneU(u, { voyageNom: avenir.length > 1, global: true }), { faits: false })}`
+      + quiBar() + (afaire.length ? `<p class="mini" style="margin-top:0">Toutes les choses à faire des voyages à venir, de la plus urgente à la moins pressée. Coche directement ici.</p>${parDate(afaire, u => ligneU(u, { voyageNom: avenir.length > 1, global: true }), { faits: false })}`
         : '<div class="empty">Rien à faire pour les voyages à venir.</div>');
-    bindSeg('vSeg', k => { voySub = k; render(); });
+    bindSeg('vSeg', k => { voySub = k; render(); }); bindQui(render);
     el.querySelectorAll('[data-tk],[data-ppk]').forEach(b => b.onclick = async e => {
       e.stopPropagation(); const row = b.closest('.co'), vid = (row.dataset.vo) || (afaire.find(u => u.id === (b.dataset.tk || b.dataset.ppk)) || {}).v.id, v = voyage(vid);
       try {
@@ -398,7 +417,7 @@ let voyTab = 'prep', prepVue = lsg('og-prepvue', 'cat');
 // toutes les choses à faire d'un voyage, sous une même forme (organiseur + préparatifs du carnet de plongée)
 function tachesU(v) {
   const pv = pvOf(v);
-  return [...taches(v.id).map(x => ({ src: 'org', id: x.id, titre: x.titre, cat: CAT_T[x.categorie] ? x.categorie : 'autre', echeance: x.echeance, fait: x.fait, x, v })),
+  return [...taches(v.id).filter(quiOk).map(x => ({ src: 'org', id: x.id, titre: x.titre, cat: CAT_T[x.categorie] ? x.categorie : 'autre', echeance: x.echeance, fait: x.fait, x, v })),
     ...(pv ? pvPrep(pv.data).map(x => ({ src: 'pl', id: x.id, titre: x.label, cat: 'plongee', echeance: x.echeance || null, fait: !!x.ok, x, v })) : [])];
 }
 const catLib = k => k === 'plongee' ? '🤿 Carnet de plongée' : CAT_T[k] || CAT_T.autre;
@@ -421,7 +440,7 @@ function ligneU(u, { voyageNom = false, cat = true, global = false } = {}) {
     u.src === 'org' && x.cout != null && eur(x.cout), u.src === 'org' && x.reference && 'réf. ' + x.reference, u.src === 'pl' ? x.note : x.note].filter(Boolean).join(' · ');
   const [d, k, del] = u.src === 'org' ? ['ta', 'tk', 'td'] : ['pp', 'ppk', 'ppd'];
   return `<div class="co${u.fait ? ' done' : ''}" data-${d}="${esc(u.id)}"${global ? ` data-vo="${u.v.id}"` : ''}><button class="cbox" data-${k}="${esc(u.id)}"aria-label="${u.fait ? 'Décocher' : 'Cocher'} ${esc(u.titre)}">${u.fait ? '✓' : ''}</button>
-    <div class="cbody"><div>${esc(u.titre)}</div>${info ? `<small${late ? ' style="color:var(--red)"' : ''}>${esc(info)}</small>` : ''}</div><span></span>
+    <div class="cbody"><div>${esc(u.titre)}${u.src === 'org' ? pastille(x) : ''}</div>${info ? `<small${late ? ' style="color:var(--red)"' : ''}>${esc(info)}</small>` : ''}</div><span></span>
     ${global ? '<span></span>' : `<button class="cdel" data-${del}="${esc(u.id)}" aria-label="Supprimer ${esc(u.titre)}">✕</button>`}</div>`;
 }
 function openVoyage(id, tab) {
@@ -441,19 +460,20 @@ function openVoyage(id, tab) {
   bindSeg('voTab', k => openVoyage(id, k));
   $('voEdit').onclick = () => voyageForm(v);
   $('voDup').onclick = () => dupliquerForm(v);
+  bindQui(() => openVoyage(id));
   if (voyTab === 'prep') bindPrep(v); else if (voyTab === 'bag') bindBag(v); else bindInfos(v);
 }
 
 /* préparatifs */
 function prepHtml(v) {
   const pv = pvOf(v), pp = pv ? pvPrep(pv.data) : [];
-  const t = taches(v.id), have = new Set([...t.map(x => norm(x.titre)), ...pp.map(x => norm(x.label))]);
+  const t = taches(v.id).filter(quiOk), have = new Set([...t.map(x => norm(x.titre)), ...pp.map(x => norm(x.label))]);
   const sugg = SUGG_T.filter(s => !have.has(norm(s[0])));
   const ligne = x => {
     const late = !x.fait && x.echeance && x.echeance < today();
     const info = [x.echeance && (late ? '⚠︎ ' : '') + 'avant le ' + fmtCourt(x.echeance), x.cout != null && eur(x.cout), x.reference && 'réf. ' + x.reference, x.fait && x.fait_le && 'fait le ' + fmtCourt(x.fait_le), x.note].filter(Boolean).join(' · ');
     return `<div class="co${x.fait ? ' done' : ''}" data-ta="${x.id}"><button class="cbox" data-tk="${x.id}" aria-label="${x.fait ? 'Décocher' : 'Cocher'} ${esc(x.titre)}">${x.fait ? '✓' : ''}</button>
-      <div class="cbody"><div>${esc(x.titre)}</div>${info ? `<small${late ? ' style="color:var(--red)"' : ''}>${esc(info)}</small>` : ''}</div><span></span>
+      <div class="cbody"><div>${esc(x.titre)}${pastille(x)}</div>${info ? `<small${late ? ' style="color:var(--red)"' : ''}>${esc(info)}</small>` : ''}</div><span></span>
       <button class="cdel" data-td="${x.id}" aria-label="Supprimer ${esc(x.titre)}">✕</button></div>`;
   };
   let groupes = '';
@@ -466,7 +486,7 @@ function prepHtml(v) {
     if (items.length) groupes += `<h3 class="group">${l} <small>${items.filter(x => !x.fait).length ? plur(items.filter(x => !x.fait).length, 'à faire', 'à faire') : 'tout est fait'}</small></h3><div class="colist">${items.map(ligne).join('')}</div>`;
   }
   if (prepVue === 'date') groupes = parDate(tachesU(v), u => ligneU(u));
-  return `${seg('pvSeg', [['cat', 'Par catégorie'], ['date', 'Par date']], prepVue)}
+  return `${seg('pvSeg', [['cat', 'Par catégorie'], ['date', 'Par date']], prepVue)}${quiBar()}
     <form class="addco" id="tAdd"><input id="tTxt" placeholder="Ajouter une chose à faire" autocomplete="off" aria-label="Nouvelle tâche">
       <input type="date" id="tDate" aria-label="À faire avant le (facultatif)" title="À faire avant le (facultatif)" style="flex:0 1 160px;min-width:140px">
       <select id="tCat" aria-label="Catégorie">${Object.entries(CAT_T).map(([k, l]) => `<option value="${k}"${k === lsg('og-tcat', 'transport') ? ' selected' : ''}>${l}</option>`).join('')}${pv ? `<option value="plongee"${lsg('og-tcat', '') === 'plongee' ? ' selected' : ''}>🤿 Carnet de plongée</option>` : ''}</select>
@@ -499,6 +519,7 @@ function bindPrep(v) {
 function tacheForm(v, x) {
   openSheet('Préparatif', `<form class="f" id="ft">
     ${fld('Quoi', inp('t_t', x.titre, 'required'))}
+    ${selQui('t_q', x.pour === undefined ? me.id : x.pour)}
     <div class="row2">${fld('Catégorie', `<select id="t_c">${Object.entries(CAT_T).map(([k, l]) => `<option value="${k}"${k === x.categorie ? ' selected' : ''}>${l}</option>`).join('')}</select>`)}
       ${fld('À faire avant le', `<input type="date" id="t_e" value="${esc(x.echeance || '')}">`)}</div>
     <div class="row2">${fld('Coût (€)', inpNum('t_px', x.cout, 'Facultatif'))}${fld('N° de réservation', inp('t_ref', x.reference))}</div>
@@ -508,7 +529,7 @@ function tacheForm(v, x) {
     <div class="foot"><button class="btn pri" type="submit">Enregistrer</button></div></form>`, { back: () => openVoyage(v.id) });
   $('ft').onsubmit = async e => {
     e.preventDefault(); const f = $('t_f').checked;
-    try { VT = rep(VT, await upd('org_voyage_taches', x.id, { titre: val('t_t'), categorie: $('t_c').value, echeance: val('t_e'), cout: nval('t_px'), reference: val('t_ref'), lien: val('t_l'), note: val('t_n'), fait: f, fait_le: f ? (x.fait_le || today()) : null })); saveCache(); openVoyage(v.id); } catch (err) { fail(err); }
+    try { VT = rep(VT, await upd('org_voyage_taches', x.id, { titre: val('t_t'), pour: lireQui('t_q', x.pour), categorie: $('t_c').value, echeance: val('t_e'), cout: nval('t_px'), reference: val('t_ref'), lien: val('t_l'), note: val('t_n'), fait: f, fait_le: f ? (x.fait_le || today()) : null })); saveCache(); openVoyage(v.id); } catch (err) { fail(err); }
   };
 }
 
@@ -707,11 +728,11 @@ function ligneAchat(x, { avecSrc = true } = {}) {
   const info = x.info.filter(Boolean).join(' · ');
   const cadeau = x.src === 'org' && CA.find(c => c.achat_id === x.id);
   return `<div class="co" data-it="${x.src}:${x.id}"><button class="cbox" data-ck="${x.src}:${x.id}" aria-label="Acheté : ${esc(x.nom)}"></button>
-    <div class="cbody"><div>${x.q ? `<b>${esc(x.q)}</b> ` : ''}${esc(x.nom)}${avecSrc && x.src !== 'org' ? `<span class="src ${x.src}">${SRC[x.src]}</span>` : ''}${cadeau ? '<span class="src cadeau">Cadeau</span>' : ''}</div>${info ? `<small>${esc(info)}</small>` : ''}</div>
+    <div class="cbody"><div>${x.q ? `<b>${esc(x.q)}</b> ` : ''}${esc(x.nom)}${x.src === 'org' ? pastille(x.raw) : ''}${avecSrc && x.src !== 'org' ? `<span class="src ${x.src}">${SRC[x.src]}</span>` : ''}${cadeau ? '<span class="src cadeau">Cadeau</span>' : ''}</div>${info ? `<small>${esc(info)}</small>` : ''}</div>
     <span></span>${x.src === 'chats' ? '<span></span>' : `<button class="cdel" data-dl="${x.src}:${x.id}" aria-label="Retirer ${esc(x.nom)}">✕</button>`}</div>`;
 }
 function renderAcheter(el) {
-  const all = aAcheter(), items = all.filter(x => srcF === 'tous' || x.src === srcF);
+  const all = aAcheter().filter(x => x.src !== 'org' || quiOk(x.raw)), items = all.filter(x => srcF === 'tous' || x.src === srcF);
   const cnt = k => all.filter(x => k === 'tous' || x.src === k).length;
   const ordreG = [...MAG.map(m => m.id), 'cave', 'chats', null];
   let corps = '';
@@ -719,14 +740,14 @@ function renderAcheter(el) {
     const its = items.filter(x => x.g === g).sort((a, b) => a.nom.localeCompare(b.nom, 'fr'));
     corps += `<h3 class="group">${esc(gNom(g))} <small>${plur(its.length, 'article')}</small></h3><div class="colist">${its.map(x => ligneAchat(x)).join('')}</div>`;
   }
-  el.innerHTML = `<form class="addco" id="acAdd"><input id="acTxt" placeholder="Ajouter (ex. 2 l lait, ampoules E27…)" autocomplete="off" aria-label="Nouvel achat">
+  el.innerHTML = quiBar() + `<form class="addco" id="acAdd"><input id="acTxt" placeholder="Ajouter (ex. 2 l lait, ampoules E27…)" autocomplete="off" aria-label="Nouvel achat">
       <select id="acDest" aria-label="Ajouter dans">${[['org', 'Organiseur'], ['recettes', 'Courses (recettes)'], ['cave', 'Vin à racheter (cave)']].map(([k, l]) => `<option value="${k}"${k === lsg('og-dest', 'org') ? ' selected' : ''}>${l}</option>`).join('')}</select>
       <select id="acMag" aria-label="Boutique">${opts(MAG.map(m => [m.id, m.nom]), '', 'Boutique…')}</select>
       <button class="btn pri" type="submit" aria-label="Ajouter">+</button></form>
     <div class="chips" role="group" aria-label="Origine">${[['tous', 'Tout'], ['org', '📋 Organiseur'], ['recettes', '🍳 Recettes'], ['cave', '🍷 Cave'], ['chats', '🐈 Chats']].map(([k, l]) => `<button class="chip" data-sf="${k}" aria-pressed="${srcF === k}">${l} <small>${cnt(k)}</small></button>`).join('')}</div>
     ${corps || `<div class="empty">${all.length ? 'Rien pour ce filtre.' : '<p>Rien à acheter pour l\'instant.</p><p>Cette liste regroupe tes achats, la liste de courses des recettes, les vins à racheter de la cave et les produits des chats bientôt épuisés.</p>'}</div>`}
     ${items.length ? `<div class="foot" style="margin-top:18px"><button class="btn" id="acShare">${I_SHARE}Partager la liste</button></div>` : ''}`;
-  el.querySelectorAll('[data-sf]').forEach(b => b.onclick = () => { srcF = b.dataset.sf; render(); });
+  el.querySelectorAll('[data-sf]').forEach(b => b.onclick = () => { srcF = b.dataset.sf; render(); }); bindQui(render);
   $('acDest').onchange = () => { lss('og-dest', $('acDest').value); };
   $('acAdd').onsubmit = async e => { e.preventDefault(); const t = val('acTxt'); if (!t) return; try { await ajouterAchat(t, $('acDest').value, $('acMag').value || null); render(); $('acTxt') && $('acTxt').focus(); } catch (err) { fail(err); } };
   bindAchats(el, all);
@@ -850,6 +871,7 @@ function achatForm(a, retour, defauts = {}) {
   openSheet(n ? 'Nouvel achat' : (a.fait ? 'Achat effectué' : 'À acheter'), `<form class="f" id="fo">
     ${a.origine && a.origine !== 'org' ? `<p class="status" style="margin:0">Trace d'un achat venant de : ${SRC[a.origine] || a.origine}.</p>` : ''}
     ${fld('Article', inp('o_nom', a.nom, 'required'))}
+    ${selQui('o_q', a.pour === undefined ? me.id : a.pour)}
     <div class="row3">${fld('Quantité', inpNum('o_q', a.quantite))}${fld('Unité', inp('o_u', a.unite))}${fld('Prix (€)', inpNum('o_px', a.prix))}</div>
     <div class="row2">${fld('Boutique', `<select id="o_b">${opts(MAG.map(m => [m.id, m.nom]), a.boutique_id || '', '—')}</select>`)}
       ${fld('Liste', `<select id="o_l">${opts(LI.filter(l => !l.archive || l.id === a.liste_id).map(l => [l.id, nomListe(l)]), a.liste_id || '', '—')}</select>`)}</div>
@@ -862,7 +884,7 @@ function achatForm(a, retour, defauts = {}) {
   $('o_f').onchange = () => { $('o_dF').hidden = !$('o_f').checked; };
   $('fo').onsubmit = async e => {
     e.preventDefault(); const f = $('o_f').checked;
-    const row = { nom: val('o_nom'), quantite: nval('o_q'), unite: val('o_u'), prix: nval('o_px'), boutique_id: $('o_b').value || null, liste_id: $('o_l').value || null, lien: val('o_lien'), note: val('o_n'), fait: f, fait_le: f ? val('o_d') || today() : null };
+    const row = { nom: val('o_nom'), pour: lireQui('o_q', a.pour ?? me.id), quantite: nval('o_q'), unite: val('o_u'), prix: nval('o_px'), boutique_id: $('o_b').value || null, liste_id: $('o_l').value || null, lien: val('o_lien'), note: val('o_n'), fait: f, fait_le: f ? val('o_d') || today() : null };
     try {
       const r = n ? await ins('org_achats', row) : await upd('org_achats', a.id, row); AC = rep(AC, r);
       if (cadeau && f && cadeau.statut === 'idee') CA = rep(CA, await upd('org_cadeaux', cadeau.id, { statut: 'achete', prix: cadeau.prix ?? row.prix }));
@@ -1093,11 +1115,11 @@ function cadeauForm(c, defauts = {}) {
 
 /* ================= ONGLETS PERSONNALISÉS ================= */
 function renderListe(el, o) {
-  const E = EL.filter(e => e.onglet_id === o.id), mf = !!masquerFaits[o.id];
+  const E = EL.filter(e => e.onglet_id === o.id && quiOk(e)), mf = !!masquerFaits[o.id];
   const vis = E.filter(e => !mf || !e.fait);
   const groupes = uniq(E.map(e => e.groupe)).sort((a, b) => a.localeCompare(b, 'fr'));
   const ligne = x => `<div class="co${x.fait ? ' done' : ''}" data-el="${x.id}"><button class="cbox" data-ek="${x.id}" aria-label="${x.fait ? 'Décocher' : 'Cocher'} ${esc(x.titre)}">${x.fait ? '✓' : ''}</button>
-    <div class="cbody"><div>${esc(x.titre)}</div>${x.date || x.montant != null || x.note || x.lien ? `<small>${esc([x.date && fmtDate(x.date), x.montant != null && eur(x.montant), x.note].filter(Boolean).join(' · '))}${x.lien ? ' · 🔗' : ''}</small>` : ''}</div>
+    <div class="cbody"><div>${esc(x.titre)}${pastille(x)}</div>${x.date || x.montant != null || x.note || x.lien ? `<small>${esc([x.date && fmtDate(x.date), x.montant != null && eur(x.montant), x.note].filter(Boolean).join(' · '))}${x.lien ? ' · 🔗' : ''}</small>` : ''}</div>
     <span></span><button class="cdel" data-ed="${x.id}" aria-label="Supprimer ${esc(x.titre)}">✕</button></div>`;
   let corps = '';
   for (const g of [...groupes, null]) {
@@ -1105,12 +1127,12 @@ function renderListe(el, o) {
     if (its.length) corps += `${groupes.length ? `<h3 class="group">${esc(g || 'Divers')} <small>${its.filter(e => !e.fait).length}/${its.length}</small></h3>` : ''}<div class="colist">${its.map(ligne).join('')}</div>`;
   }
   const nf = E.filter(e => e.fait).length;
-  el.innerHTML = `<form class="addco" id="eAdd"><input id="eTxt" placeholder="Ajouter dans ${esc(o.nom)}" autocomplete="off" aria-label="Nouvel élément">
+  el.innerHTML = quiBar() + `<form class="addco" id="eAdd"><input id="eTxt" placeholder="Ajouter dans ${esc(o.nom)}" autocomplete="off" aria-label="Nouvel élément">
       ${selRub('eGrp', o, lsg('og-grp-' + o.id, ''), { style: 'max-width:180px;flex:0 1 180px' })}
       <button class="btn pri" type="submit" aria-label="Ajouter">+</button></form>
     ${corps || `<div class="empty">${E.length ? 'Tout est fait 🎉' : `Onglet vide. Ajoute des éléments ci-dessus ; regroupe-les par rubrique si besoin.`}</div>`}
     ${E.length ? `<div class="foot" style="margin-top:16px">${nf ? `<button class="btn" id="eMf">${mf ? 'Afficher' : 'Masquer'} les faits (${nf})</button><button class="btn" id="eReset">Tout décocher</button>` : ''}<button class="btn" id="eShare">${I_SHARE}Partager</button></div>` : ''}`;
-  bindRub('eGrp', o, closeSheet);
+  bindRub('eGrp', o, closeSheet); bindQui(render);
   $('eAdd').onsubmit = async e => {
     e.preventDefault(); const t = val('eTxt'); if (!t) return;
     try { const g = await lireRub('eGrp', o); lss('og-grp-' + o.id, g || ''); EL = [...EL, await ins('org_elements', { onglet_id: o.id, titre: t, groupe: g, ordre: E.length })]; saveCache(); render(); $('eTxt').focus(); } catch (err) { fail(err); }
@@ -1125,6 +1147,7 @@ function renderListe(el, o) {
 function elementForm(o, x) {
   openSheet(o.nom, `<form class="f" id="fe">
     ${fld('Élément', inp('e_t', x.titre, 'required'))}
+    ${selQui('e_q', x.pour === undefined ? me.id : x.pour)}
     <div class="row2">${fld('Rubrique', selRub('e_g', o, x.groupe))}${fld('Date', `<input type="date" id="e_d" value="${esc(x.date || '')}">`)}</div>
     <div class="row2">${fld('Montant (€)', inpNum('e_m', x.montant))}${fld('Lien', inp('e_l', x.lien, 'type="url" inputmode="url"'))}</div>
     ${x.lien ? `<p style="margin:0">${lnk(x.lien)}</p>` : ''}
@@ -1134,7 +1157,7 @@ function elementForm(o, x) {
   bindRub('e_g', o, () => elementForm(o, EL.find(y => y.id === x.id) || x));
   $('fe').onsubmit = async e => {
     e.preventDefault(); const f = $('e_f').checked;
-    try { const g = await lireRub('e_g', o); EL = rep(EL, await upd('org_elements', x.id, { titre: val('e_t'), groupe: g, date: val('e_d'), montant: nval('e_m'), lien: val('e_l'), note: val('e_n'), fait: f, fait_le: f ? x.fait_le || today() : null })); saveCache(); closeSheet(); } catch (err) { fail(err); }
+    try { const g = await lireRub('e_g', o); EL = rep(EL, await upd('org_elements', x.id, { titre: val('e_t'), pour: lireQui('e_q', x.pour), groupe: g, date: val('e_d'), montant: nval('e_m'), lien: val('e_l'), note: val('e_n'), fait: f, fait_le: f ? x.fait_le || today() : null })); saveCache(); closeSheet(); } catch (err) { fail(err); }
   };
 }
 
@@ -1149,14 +1172,14 @@ function ligneIdee(i) {
   const due = ideeDue(i);
   const info = [i.categorie, i.statut === 'faite' ? (i.faite_le ? 'faite le ' + fmtCourt(i.faite_le) : 'faite') : rappelTxt(i), i.note].filter(Boolean).join(' · ');
   return `<div class="co${i.statut === 'faite' ? ' done' : ''}" data-id="${i.id}"><button class="cbox" data-ik="${i.id}" aria-label="${i.statut === 'faite' ? 'Réactiver' : 'Marquer comme faite'} : ${esc(i.titre)}">${i.statut === 'faite' ? '✓' : ''}</button>
-    <div class="cbody"><div>${esc(i.titre)}</div>${info ? `<small${due ? ' style="color:var(--red)"' : ''}>${esc(info)}</small>` : ''}</div><span></span>
+    <div class="cbody"><div>${esc(i.titre)}${pastille(i)}</div>${info ? `<small${due ? ' style="color:var(--red)"' : ''}>${esc(info)}</small>` : ''}</div><span></span>
     <button class="cdel" data-ix="${i.id}" aria-label="Supprimer ${esc(i.titre)}">✕</button></div>`;
 }
 function renderIdees(el) {
   const act = IDE.filter(i => i.statut === 'active'), faites = IDE.filter(i => i.statut === 'faite');
   const cats = uniq(IDE.map(i => i.categorie)).sort((a, b) => a.localeCompare(b, 'fr'));
   if (ideeCat && !cats.includes(ideeCat)) ideeCat = null;
-  const f = l => l.filter(i => !ideeCat || i.categorie === ideeCat);
+  const f = l => l.filter(i => (!ideeCat || i.categorie === ideeCat) && quiOk(i));
   let corps = '';
   if (ideeSub === 'actives') {
     const L = f(act), dues = L.filter(ideeDue).sort((a, b) => a.rappel_le.localeCompare(b.rappel_le));
@@ -1166,11 +1189,11 @@ function renderIdees(el) {
     if (prochaines.length) corps += `<h3 class="group">Prochains rappels <small>${prochaines.length}</small></h3><div class="colist">${prochaines.map(ligneIdee).join('')}</div>`;
     if (sans.length) corps += `<h3 class="group">Sans rappel <small>${sans.length}</small></h3><div class="colist">${sans.map(ligneIdee).join('')}</div>`;
   } else corps = f(faites).length ? `<div class="colist">${f(faites).sort((a, b) => (b.faite_le || '').localeCompare(a.faite_le || '')).map(ligneIdee).join('')}</div>` : '';
-  el.innerHTML = seg('iSeg', [['actives', `Idées (${act.length})`], ['faites', `Faites (${faites.length})`]], ideeSub)
+  el.innerHTML = seg('iSeg', [['actives', `Idées (${act.filter(quiOk).length})`], ['faites', `Faites (${faites.filter(quiOk).length})`]], ideeSub) + quiBar()
     + `<form class="addco" id="iAdd"><input id="iTxt" placeholder="Noter une idée…" autocomplete="off" aria-label="Nouvelle idée"><button class="btn pri" type="submit" aria-label="Ajouter">+</button></form>`
     + `<div class="chips">${cats.length ? `<button class="chip" data-ic="" aria-pressed="${!ideeCat}">Toutes</button>${cats.map(c => `<button class="chip" data-ic="${esc(c)}" aria-pressed="${ideeCat === c}">${esc(c)}</button>`).join('')}` : ''}<button class="chip" id="iGer" title="Gérer les catégories">⚙︎ Catégories</button></div>`
     + (corps || `<div class="empty">${ideeSub === 'actives' ? "<p>Note une idée en un mot, puis touche-la pour ajouter une catégorie, une note et un rappel à une date.</p><p>Le rappel arrive en notification (à activer dans les Réglages).</p>" : 'Aucune idée faite.'}</div>`);
-  bindSeg('iSeg', k => { ideeSub = k; render(); });
+  bindSeg('iSeg', k => { ideeSub = k; render(); }); bindQui(render);
   el.querySelectorAll('[data-ic]').forEach(b => b.onclick = () => { ideeCat = b.dataset.ic || null; render(); });
   $('iGer').onclick = () => gererRubriques(ongletIdees(), closeSheet);
   $('iAdd').onsubmit = async e => { e.preventDefault(); const t = val('iTxt'); if (!t) return;
@@ -1188,13 +1211,14 @@ async function ideeForm(i, nouvelle = false) {
   const sub = await currentSub().catch(() => null);
   openSheet(nouvelle ? 'Nouvelle idée' : 'Idée', `<form class="f" id="fi">
     ${fld('Idée', inp('i_t', i.titre, 'required'))}
+    ${selQui('i_q', i.pour === undefined ? me.id : i.pour)}
     ${fld('Catégorie', selRub('i_c', ongletIdees(), i.categorie))}
     ${fld('Note', `<textarea id="i_n" placeholder="Détails, adresse, prix…">${esc(i.note || '')}</textarea>`)}
     ${fld('Lien', inp('i_l', i.lien, 'type="url" inputmode="url" placeholder="https://"'))}${i.lien ? `<p style="margin:0">${lnk(i.lien)}</p>` : ''}
     <div class="box" style="margin:4px 0 0"><h3>🔔 Rappel</h3>
       <div class="qadd" style="margin:0 0 10px">${[['Demain', 1], ['Dans 1 semaine', 7], ['Dans 1 mois', 30], ['Dans 3 mois', 91], ['Dans 1 an', 365]].map(([l, n]) => `<button type="button" data-rj="${n}">${l}</button>`).join('')}<button type="button" data-rj="">Aucun</button></div>
       <div class="row2">${fld('Le', `<input type="date" id="i_d" value="${esc(i.rappel_le || '')}">`)}${fld('À', `<input type="time" id="i_h" value="${esc((i.rappel_heure || '').slice(0, 5))}">`, `Vide : ${heureDefaut().replace(':', ' h ')}`)}</div>
-      <div class="seg" id="i_pour" role="group" style="margin-top:8px"><button type="button" data-p="moi" aria-pressed="${pour === 'moi'}">Me prévenir</button><button type="button" data-p="foyer" aria-pressed="${pour === 'foyer'}">Prévenir tout le foyer</button></div>
+      <div class="seg" id="i_pour" role="group" style="margin-top:8px"><button type="button" data-p="moi" aria-pressed="${pour === 'moi'}">${plusieurs() ? 'Prévenir la personne' : 'Me prévenir'}</button><button type="button" data-p="foyer" aria-pressed="${pour === 'foyer'}">Prévenir tout le foyer</button></div>
       ${i.rappel_envoye_le ? `<p class="status">Rappel envoyé le ${fmtDate(i.rappel_envoye_le.slice(0, 10))}. Change la date pour être rappelé à nouveau.</p>` : ''}
       ${!sub ? '<p class="status">⚠︎ Notifications pas activées sur cet appareil : Réglages → Notifications.</p>' : ''}</div>
     <label class="check"><input type="checkbox" id="i_f"${i.statut === 'faite' ? ' checked' : ''}><span>Faite</span></label>
@@ -1203,7 +1227,7 @@ async function ideeForm(i, nouvelle = false) {
   document.querySelectorAll('[data-rj]').forEach(b => b.onclick = () => { $('i_d').value = b.dataset.rj ? plusJours(+b.dataset.rj) : ''; if (!b.dataset.rj) $('i_h').value = ''; });
   document.querySelectorAll('#i_pour button').forEach(b => b.onclick = () => { pour = b.dataset.p; document.querySelectorAll('#i_pour button').forEach(x => x.setAttribute('aria-pressed', x === b)); });
   bindRub('i_c', ongletIdees(), () => ideeForm(IDE.find(x => x.id === i.id) || i));
-  const lire = () => { const f = $('i_f').checked; return { titre: val('i_t'), note: val('i_n'), lien: val('i_l'), rappel_le: val('i_d'), rappel_heure: val('i_h'), rappel_pour: pour,
+  const lire = () => { const f = $('i_f').checked; return { titre: val('i_t'), pour: lireQui('i_q', i.pour ?? me.id), note: val('i_n'), lien: val('i_l'), rappel_le: val('i_d'), rappel_heure: val('i_h'), rappel_pour: pour,
     statut: f ? 'faite' : 'active', faite_le: f ? (i.faite_le || today()) : null }; };
   const sauver = async () => { if (!$('fi').reportValidity()) return null; const r = await upd('org_idees', i.id, { ...lire(), categorie: await lireRub('i_c', ongletIdees()) }); IDE = rep(IDE, r); saveCache(); return r; };
   $('fi').onsubmit = async e => { e.preventDefault(); try { const r = await sauver(); if (r) { closeSheet(); if (r.rappel_le && !sub) toast('Pense à activer les notifications dans les Réglages'); } } catch (err) { fail(err); } };

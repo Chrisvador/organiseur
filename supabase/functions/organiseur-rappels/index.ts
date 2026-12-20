@@ -62,7 +62,7 @@ Deno.serve(async (req) => {
     const ids = (membres ?? []).map((m) => m.user_id);
     const { data: subs } = await sb.from("org_push_abonnements").select("*").in("user_id", ids.length ? ids : ["00000000-0000-0000-0000-000000000000"]);
     for (const i of dues) {
-      const dest = (subs ?? []).filter((s) => i.rappel_pour === "foyer" || s.user_id === i.created_by);
+      const dest = (subs ?? []).filter((s) => i.rappel_pour === "foyer" || !(i.pour ?? i.created_by) || s.user_id === (i.pour ?? i.created_by));
       await send(dest, { title: `💡 ${i.titre}`, body: [i.categorie, i.note].filter(Boolean).join(" — ") || "Rappel de ton idée", tag: `idee-${i.id}`, url: `./#idee=${i.id}` });
       await sb.from("org_idees").update({ rappel_envoye_le: new Date().toISOString() }).eq("id", i.id);
     }
