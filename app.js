@@ -44,6 +44,7 @@ let ON = [], VY = [], VT = [], SA = [], AF = [], LI = [], AC = [], CA = [], EL =
 let MAG = [], RC = [], CVA = [], CVV = [], CVS = [], PD = [];                           // passerelles : recettes, cave, chats
 let PV = [], PZ = [], MB = [];                                                          // carnet de plongée : voyages, zones, mes carnets
 let view = lsg('og-view', null);
+let boutF = lsg('og-bout', null);
 let voySub = 'avenir', achSub = 'acheter', srcF = 'tous', cadSub = 'prep', persF = null, histAn = null, histQ = '', masquerFaits = lsg('og-mf', {});
 let lastSac = {};
 const CACHE = 'og-cache';
@@ -109,10 +110,10 @@ function render() {
   if (!o) { $('title').textContent = 'Mon organiseur'; el.innerHTML = '<div class="empty">Aucun onglet visible : ouvrez les Réglages pour en afficher ou en créer.</div>'; return; }
   $('title').textContent = o.nom;
   if (o.type === 'voyages') { renderVoyages(el); fabSet('Voyage', () => voyageForm()); }
-  else if (o.type === 'achats') { renderAchats(el); if (achSub === 'listes') fabSet('Liste', () => listeForm()); if (achSub === 'boutiques') fabSet('Boutique', () => boutiqueForm()); }
+  else if (o.type === 'achats') { renderAchats(el); if (achSub === 'acheter') fabSet('Article', () => nouvelAchatForm()); if (achSub === 'listes') fabSet('Liste', () => listeForm()); if (achSub === 'boutiques') fabSet('Boutique', () => boutiqueForm()); }
   else if (o.type === 'cadeaux') { renderCadeaux(el); fabSet('Cadeau', () => cadeauForm()); }
-  else if (o.type === 'idees') renderIdees(el);
-  else renderListe(el, o);
+  else if (o.type === 'idees') { renderIdees(el); fabSet('Idée', () => ideeForm({ categorie: ideeCat, pour: quiF || me.id }, true)); }
+  else { renderListe(el, o); fabSet('Ajouter', () => elementForm(o, { groupe: lsg('og-grp-' + o.id, '') || null, pour: quiF || me.id })); }
 }
 function fabSet(txt, fn) { $('addTxt').textContent = txt; $('addBtn').hidden = false; $('addBtn').onclick = fn; }
 const seg = (id, opts, cur) => `<div class="seg subseg" id="${id}" role="group">${opts.map(([k, l]) => `<button type="button" data-k="${k}" aria-pressed="${k === cur}">${l}</button>`).join('')}</div>`;
@@ -732,7 +733,9 @@ function ligneAchat(x, { avecSrc = true } = {}) {
     <span></span>${x.src === 'chats' ? '<span></span>' : `<button class="cdel" data-dl="${x.src}:${x.id}" aria-label="Retirer ${esc(x.nom)}">✕</button>`}</div>`;
 }
 function renderAcheter(el) {
-  const all = aAcheter().filter(x => x.src !== 'org' || quiOk(x.raw)), items = all.filter(x => srcF === 'tous' || x.src === srcF);
+  const tousG = aAcheter().filter(x => x.src !== 'org' || quiOk(x.raw)), gs = [...new Set(tousG.map(x => x.g))];
+  if (boutF !== null && !gs.includes(boutF === '_' ? null : boutF)) boutF = null;
+  const all = tousG.filter(x => boutF === null || x.g === (boutF === '_' ? null : boutF)), items = all.filter(x => srcF === 'tous' || x.src === srcF);
   const cnt = k => all.filter(x => k === 'tous' || x.src === k).length;
   const ordreG = [...MAG.map(m => m.id), 'cave', 'chats', null];
   let corps = '';
@@ -740,7 +743,8 @@ function renderAcheter(el) {
     const its = items.filter(x => x.g === g).sort((a, b) => a.nom.localeCompare(b.nom, 'fr'));
     corps += `<h3 class="group">${esc(gNom(g))} <small>${plur(its.length, 'article')}</small></h3><div class="colist">${its.map(x => ligneAchat(x)).join('')}</div>`;
   }
-  el.innerHTML = quiBar() + `<form class="addco" id="acAdd"><input id="acTxt" placeholder="Ajouter (ex. 2 l lait, ampoules E27…)" autocomplete="off" aria-label="Nouvel achat">
+  const selBout = gs.length > 1 ? `<div class="tools"><select class="search" id="acBq" aria-label="Filtrer par boutique" style="flex:1"><option value="">🏬 Toutes les boutiques (${tousG.length})</option>${gs.slice().sort((a, b) => gNom(a).localeCompare(gNom(b), 'fr')).map(g => `<option value="${g === null ? '_' : esc(g)}"${(g === null ? '_' : g) === boutF ? ' selected' : ''}>${esc(gNom(g))} (${tousG.filter(x => x.g === g).length})</option>`).join('')}</select></div>` : '';
+  el.innerHTML = quiBar() + selBout + `<form class="addco" id="acAdd"><input id="acTxt" placeholder="Ajouter (ex. 2 l lait, ampoules E27…)" autocomplete="off" aria-label="Nouvel achat">
       <select id="acDest" aria-label="Ajouter dans">${[['org', 'Organiseur'], ['recettes', 'Courses (recettes)'], ['cave', 'Vin à racheter (cave)']].map(([k, l]) => `<option value="${k}"${k === lsg('og-dest', 'org') ? ' selected' : ''}>${l}</option>`).join('')}</select>
       <select id="acMag" aria-label="Boutique">${opts(MAG.map(m => [m.id, m.nom]), '', 'Boutique…')}</select>
       <button class="btn pri" type="submit" aria-label="Ajouter">+</button></form>
@@ -748,6 +752,8 @@ function renderAcheter(el) {
     ${corps || `<div class="empty">${all.length ? 'Rien pour ce filtre.' : '<p>Rien à acheter pour l\'instant.</p><p>Cette liste regroupe tes achats, la liste de courses des recettes, les vins à racheter de la cave et les produits des chats bientôt épuisés.</p>'}</div>`}
     ${items.length ? `<div class="foot" style="margin-top:18px"><button class="btn" id="acShare">${I_SHARE}Partager la liste</button></div>` : ''}`;
   el.querySelectorAll('[data-sf]').forEach(b => b.onclick = () => { srcF = b.dataset.sf; render(); }); bindQui(render);
+  if ($('acBq')) $('acBq').onchange = () => { boutF = $('acBq').value || null; lss('og-bout', boutF); render(); };
+  if (boutF && boutF !== '_' && MAG.some(m => m.id === boutF) && !$('acMag').value) $('acMag').value = boutF;
   $('acDest').onchange = () => { lss('og-dest', $('acDest').value); };
   $('acAdd').onsubmit = async e => { e.preventDefault(); const t = val('acTxt'); if (!t) return; try { await ajouterAchat(t, $('acDest').value, $('acMag').value || null); render(); $('acTxt') && $('acTxt').focus(); } catch (err) { fail(err); } };
   bindAchats(el, all);
@@ -864,6 +870,39 @@ function editerAchat(x, retour) {
     ${fld('Note', inp('e_n', c.note))}
     <div class="foot"><a class="btn" href="${APPS.cave}" target="_blank" rel="noopener">Ouvrir la cave</a><span class="spacer"></span><button class="btn pri" type="submit">Enregistrer</button></div></form>`, { back: retour || null });
   $('fe').onsubmit = async e => { e.preventDefault(); try { CVA = rep(CVA, await upd('cave_achats', c.id, { libelle: val('e_nom'), quantite: Math.max(1, parseInt(val('e_q'), 10) || 1), caviste_id: await cavisteDe($('e_cv').value || null), note: val('e_n') })); saveCache(); retour ? retour() : closeSheet(); } catch (err) { fail(err); } };
+}
+function nouvelAchatForm() {
+  let dest = lsg('og-dest', 'org');
+  const bq = boutF && MAG.some(m => m.id === boutF) ? boutF : '';
+  openSheet('Nouvel article', `<form class="f" id="fn">
+    <div class="seg" id="n_dest" role="group">${[['org', '📋 Organiseur'], ['recettes', '🍳 Courses'], ['cave', '🍷 Vin (cave)']].map(([k, l]) => `<button type="button" data-d="${k}" aria-pressed="${k === dest}">${l}</button>`).join('')}</div>
+    ${fld('Article', inp('n_nom', '', 'required autocomplete="off"'))}
+    <div class="row2" id="n_qF">${fld('Quantité', inpNum('n_q', null))}<span id="n_uF">${fld('Unité', inp('n_u', '', 'list="dlUn" placeholder="kg, l, pièces…"'))}</span></div>${dlist('dlUn', ['kg', 'g', 'l', 'cl', 'pièces', 'boîtes', 'sachets', 'paquets'])}
+    ${fld('Boutique', `<select id="n_b">${opts(MAG.map(m => [m.id, (magIcone(m) ? magIcone(m) + ' ' : '') + m.nom]), bq, '—')}</select>`)}
+    <span id="n_orgF">${selQui('n_qui', quiF || me.id)}
+      <div class="row2">${fld('Liste', `<select id="n_l">${opts(LI.filter(l => !l.archive).map(l => [l.id, nomListe(l)]), '', '—')}</select>`)}${fld('Prix (€)', inpNum('n_px', null))}</div>
+      ${fld('Lien', inp('n_lien', '', 'type="url" inputmode="url" placeholder="https://"'))}</span>
+    ${fld('Note', inp('n_n', ''))}
+    <p class="status" id="n_info"></p>
+    <div class="foot"><button class="btn" type="button" id="n_plus">Ajouter et continuer</button><span class="spacer"></span><button class="btn pri" type="submit">Ajouter</button></div></form>`);
+  const paint = () => {
+    document.querySelectorAll('#n_dest button').forEach(b => b.setAttribute('aria-pressed', b.dataset.d === dest));
+    $('n_orgF').hidden = dest !== 'org'; $('n_uF').hidden = dest === 'cave';
+    $('n_info').textContent = dest === 'recettes' ? 'Va dans la liste de courses des recettes.' : dest === 'cave' ? 'Va dans les vins à racheter de la cave (quantité en bouteilles ; la boutique devient le caviste).' : '';
+  };
+  document.querySelectorAll('#n_dest button').forEach(b => b.onclick = () => { dest = b.dataset.d; lss('og-dest', dest); paint(); });
+  paint();
+  const enregistrer = async () => {
+    if (!$('fn').reportValidity()) return false;
+    const nom = val('n_nom'), q = nval('n_q'), u = val('n_u'), mag = $('n_b').value || null, note = val('n_n');
+    if (dest === 'recettes') RC = [...RC, await ins('rec_courses', { nom, quantite: q, unite: u, magasin_id: mag, note })];
+    else if (dest === 'cave') CVA = [await ins('cave_achats', { libelle: nom, quantite: Math.max(1, Math.round(q || 1)), caviste_id: await cavisteDe(mag), note }), ...CVA];
+    else AC = [...AC, await ins('org_achats', { nom, quantite: q, unite: u, boutique_id: mag, liste_id: $('n_l').value || null, prix: nval('n_px'), lien: val('n_lien'), note, pour: lireQui('n_qui', me.id) })];
+    saveCache(); return true;
+  };
+  $('fn').onsubmit = async e => { e.preventDefault(); try { if (await enregistrer()) closeSheet(); } catch (err) { fail(err); } };
+  $('n_plus').onclick = async () => { try { if (await enregistrer()) { toast('Ajouté'); ['n_nom', 'n_q', 'n_u', 'n_px', 'n_lien', 'n_n'].forEach(k => { if ($(k)) $(k).value = ''; }); $('n_nom').focus(); } } catch (err) { fail(err); } };
+  setTimeout(() => $('n_nom') && $('n_nom').focus(), 50);
 }
 function achatForm(a, retour, defauts = {}) {
   const n = !a; a = a || { ...defauts };
@@ -1008,7 +1047,9 @@ function renderHisto(el) {
   if (histAn && !ans.includes(histAn)) histAn = null;
   const an = histAn || ans[0];
   const q = norm(histQ);
-  const list = faits.filter(a => a.fait_le.startsWith(an || '') && (!q || norm([a.nom, a.note, magNom(a.boutique_id), listeNom(a.liste_id)].join(' ')).includes(q)));
+  const bqs = uniq(faits.filter(a => a.fait_le.startsWith(an || '')).map(a => a.boutique_id));
+  const hb = boutF && bqs.includes(boutF) ? boutF : null;
+  const list = faits.filter(a => a.fait_le.startsWith(an || '') && (!hb || a.boutique_id === hb) && (!q || norm([a.nom, a.note, magNom(a.boutique_id), listeNom(a.liste_id)].join(' ')).includes(q)));
   const tot = list.reduce((s, a) => s + (Number(a.prix) || 0), 0);
   let corps = '';
   for (const mo of uniq(list.map(a => a.fait_le.slice(0, 7)))) {
@@ -1018,10 +1059,12 @@ function renderHisto(el) {
       return `<div class="co ro" data-hi="${a.id}"><span class="mini">${fmtCourt(a.fait_le)}</span><div class="cbody"><div>${a.quantite != null ? `<b>${esc(qte(a.quantite, a.unite))}</b> ` : ''}${esc(a.nom)}${a.origine && a.origine !== 'org' ? `<span class="src ${a.origine}">${SRC[a.origine] || a.origine}</span>` : ''}${cad ? '<span class="src cadeau">Cadeau</span>' : ''}</div>
         <small>${esc([magNom(a.boutique_id), a.liste_id && '📋 ' + listeNom(a.liste_id), a.note].filter(Boolean).join(' · ') || ' ')}</small></div><span class="px">${eur(a.prix)}</span></div>`; }).join('')}</div>`;
   }
-  el.innerHTML = `<div class="tools"><input class="search" id="hQ" type="search" placeholder="Rechercher un achat, une boutique…" value="${esc(histQ)}" aria-label="Rechercher"></div>
+  el.innerHTML = `<div class="tools"><input class="search" id="hQ" type="search" placeholder="Rechercher un achat…" value="${esc(histQ)}" aria-label="Rechercher">
+    ${bqs.length > 1 ? `<select class="search" id="hBq" aria-label="Filtrer par boutique" style="flex:0 1 200px"><option value="">🏬 Toutes</option>${bqs.map(id => `<option value="${id}"${id === hb ? ' selected' : ''}>${esc(magNom(id))}</option>`).join('')}</select>` : ''}</div>
     ${ans.length ? `<div class="chips">${ans.map(y => `<button class="chip" data-an="${y}" aria-pressed="${y === an}">${y}</button>`).join('')}</div>
     <div class="sum"><div class="fact"><span>Achats ${an}</span><strong>${list.length}</strong></div><div class="fact"><span>Dépenses saisies</span><strong>${eur(tot) || '—'}</strong></div></div>` : ''}
     ${corps || `<div class="empty">${faits.length ? 'Aucun achat trouvé.' : 'L\'historique se remplit dès que tu coches un achat (y compris ceux des recettes, de la cave et des chats).'}</div>`}`;
+  if ($('hBq')) $('hBq').onchange = () => { boutF = $('hBq').value || null; lss('og-bout', boutF); renderHisto(el); };
   $('hQ').oninput = () => { histQ = $('hQ').value; const p = $('hQ').selectionStart; renderHisto(el); $('hQ').focus(); $('hQ').setSelectionRange(p, p); };
   el.querySelectorAll('[data-an]').forEach(b => b.onclick = () => { histAn = b.dataset.an; renderHisto(el); });
   el.querySelectorAll('[data-hi]').forEach(d => d.onclick = () => achatForm(AC.find(a => a.id === d.dataset.hi)));
@@ -1145,7 +1188,8 @@ function renderListe(el, o) {
   if ($('eShare')) $('eShare').onclick = () => partagerTexte(o.nom, [...groupes, null].map(g => { const its = E.filter(e => (e.groupe || null) === g); return its.length ? `${groupes.length ? (g || 'Divers') + '\n' : ''}${its.map(e => `${e.fait ? '☑' : '☐'} ${e.titre}`).join('\n')}` : ''; }).filter(Boolean).join('\n\n'));
 }
 function elementForm(o, x) {
-  openSheet(o.nom, `<form class="f" id="fe">
+  const n = !x.id;
+  openSheet(n ? 'Ajouter · ' + o.nom : o.nom, `<form class="f" id="fe">
     ${fld('Élément', inp('e_t', x.titre, 'required'))}
     ${selQui('e_q', x.pour === undefined ? me.id : x.pour)}
     <div class="row2">${fld('Rubrique', selRub('e_g', o, x.groupe))}${fld('Date', `<input type="date" id="e_d" value="${esc(x.date || '')}">`)}</div>
@@ -1154,10 +1198,12 @@ function elementForm(o, x) {
     ${fld('Note', `<textarea id="e_n">${esc(x.note || '')}</textarea>`)}
     <label class="check"><input type="checkbox" id="e_f"${x.fait ? ' checked' : ''}><span>Fait</span></label>
     <div class="foot"><button class="btn pri" type="submit">Enregistrer</button></div></form>`);
-  bindRub('e_g', o, () => elementForm(o, EL.find(y => y.id === x.id) || x));
+  bindRub('e_g', o, () => elementForm(o, (x.id && EL.find(y => y.id === x.id)) || x));
   $('fe').onsubmit = async e => {
     e.preventDefault(); const f = $('e_f').checked;
-    try { const g = await lireRub('e_g', o); EL = rep(EL, await upd('org_elements', x.id, { titre: val('e_t'), pour: lireQui('e_q', x.pour), groupe: g, date: val('e_d'), montant: nval('e_m'), lien: val('e_l'), note: val('e_n'), fait: f, fait_le: f ? x.fait_le || today() : null })); saveCache(); closeSheet(); } catch (err) { fail(err); }
+    try { const g = await lireRub('e_g', o); if (n) lss('og-grp-' + o.id, g || '');
+      const row = { titre: val('e_t'), pour: lireQui('e_q', x.pour), groupe: g, date: val('e_d'), montant: nval('e_m'), lien: val('e_l'), note: val('e_n'), fait: f, fait_le: f ? x.fait_le || today() : null };
+      EL = rep(EL, n ? await ins('org_elements', { ...row, onglet_id: o.id, ordre: EL.filter(y => y.onglet_id === o.id).length }) : await upd('org_elements', x.id, row)); saveCache(); closeSheet(); } catch (err) { fail(err); }
   };
 }
 
@@ -1226,10 +1272,10 @@ async function ideeForm(i, nouvelle = false) {
       <span class="spacer"></span><button class="btn pri" type="submit">Enregistrer</button></div></form>`);
   document.querySelectorAll('[data-rj]').forEach(b => b.onclick = () => { $('i_d').value = b.dataset.rj ? plusJours(+b.dataset.rj) : ''; if (!b.dataset.rj) $('i_h').value = ''; });
   document.querySelectorAll('#i_pour button').forEach(b => b.onclick = () => { pour = b.dataset.p; document.querySelectorAll('#i_pour button').forEach(x => x.setAttribute('aria-pressed', x === b)); });
-  bindRub('i_c', ongletIdees(), () => ideeForm(IDE.find(x => x.id === i.id) || i));
+  bindRub('i_c', ongletIdees(), () => ideeForm((i.id && IDE.find(x => x.id === i.id)) || i, !i.id));
   const lire = () => { const f = $('i_f').checked; return { titre: val('i_t'), pour: lireQui('i_q', i.pour ?? me.id), note: val('i_n'), lien: val('i_l'), rappel_le: val('i_d'), rappel_heure: val('i_h'), rappel_pour: pour,
     statut: f ? 'faite' : 'active', faite_le: f ? (i.faite_le || today()) : null }; };
-  const sauver = async () => { if (!$('fi').reportValidity()) return null; const r = await upd('org_idees', i.id, { ...lire(), categorie: await lireRub('i_c', ongletIdees()) }); IDE = rep(IDE, r); saveCache(); return r; };
+  const sauver = async () => { if (!$('fi').reportValidity()) return null; const row = { ...lire(), categorie: await lireRub('i_c', ongletIdees()) }; const r = i.id ? await upd('org_idees', i.id, row) : await ins('org_idees', row); i = r; IDE = rep(IDE, r); saveCache(); return r; };
   $('fi').onsubmit = async e => { e.preventDefault(); try { const r = await sauver(); if (r) { closeSheet(); if (r.rappel_le && !sub) toast('Pense à activer les notifications dans les Réglages'); } } catch (err) { fail(err); } };
   $('i_ach').onclick = async () => { try { const r = await sauver(); if (!r) return; await ajouterAchat(r.titre, 'org', null, { note: r.note, lien: r.lien }); toast("Ajouté à la liste d'achats"); closeSheet(); } catch (err) { fail(err); } };
   $('i_cad').onclick = async () => { try { const r = await sauver(); if (!r) return; cadeauForm(null, { objet: r.titre, note: r.note, lien: r.lien }); } catch (err) { fail(err); } };
