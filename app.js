@@ -1106,13 +1106,14 @@ function renderListe(el, o) {
   }
   const nf = E.filter(e => e.fait).length;
   el.innerHTML = `<form class="addco" id="eAdd"><input id="eTxt" placeholder="Ajouter dans ${esc(o.nom)}" autocomplete="off" aria-label="Nouvel élément">
-      <input id="eGrp" list="dlGrp" placeholder="Rubrique" style="max-width:160px;flex:0 1 160px" aria-label="Rubrique" value="${esc(lsg('og-grp-' + o.id, ''))}">${dlist('dlGrp', groupes)}
+      ${selRub('eGrp', o, lsg('og-grp-' + o.id, ''), { style: 'max-width:180px;flex:0 1 180px' })}
       <button class="btn pri" type="submit" aria-label="Ajouter">+</button></form>
     ${corps || `<div class="empty">${E.length ? 'Tout est fait 🎉' : `Onglet vide. Ajoute des éléments ci-dessus ; regroupe-les par rubrique si besoin.`}</div>`}
     ${E.length ? `<div class="foot" style="margin-top:16px">${nf ? `<button class="btn" id="eMf">${mf ? 'Afficher' : 'Masquer'} les faits (${nf})</button><button class="btn" id="eReset">Tout décocher</button>` : ''}<button class="btn" id="eShare">${I_SHARE}Partager</button></div>` : ''}`;
+  bindRub('eGrp', o, closeSheet);
   $('eAdd').onsubmit = async e => {
-    e.preventDefault(); const t = val('eTxt'); if (!t) return; const g = val('eGrp'); lss('og-grp-' + o.id, g || '');
-    try { EL = [...EL, await ins('org_elements', { onglet_id: o.id, titre: t, groupe: g, ordre: E.length })]; saveCache(); render(); $('eTxt').focus(); } catch (err) { fail(err); }
+    e.preventDefault(); const t = val('eTxt'); if (!t) return;
+    try { const g = await lireRub('eGrp', o); lss('og-grp-' + o.id, g || ''); EL = [...EL, await ins('org_elements', { onglet_id: o.id, titre: t, groupe: g, ordre: E.length })]; saveCache(); render(); $('eTxt').focus(); } catch (err) { fail(err); }
   };
   el.querySelectorAll('[data-ek]').forEach(b => b.onclick = async e => { e.stopPropagation(); const x = EL.find(y => y.id === b.dataset.ek); try { EL = rep(EL, await upd('org_elements', x.id, { fait: !x.fait, fait_le: x.fait ? null : today() })); saveCache(); render(); } catch (err) { fail(err); } });
   el.querySelectorAll('[data-ed]').forEach(b => b.onclick = async e => { e.stopPropagation(); try { await del('org_elements', b.dataset.ed); EL = EL.filter(y => y.id !== b.dataset.ed); saveCache(); render(); } catch (err) { fail(err); } });
@@ -1124,15 +1125,16 @@ function renderListe(el, o) {
 function elementForm(o, x) {
   openSheet(o.nom, `<form class="f" id="fe">
     ${fld('Élément', inp('e_t', x.titre, 'required'))}
-    <div class="row2">${fld('Rubrique', inp('e_g', x.groupe, 'list="dlGrp2"'))}${fld('Date', `<input type="date" id="e_d" value="${esc(x.date || '')}">`)}</div>${dlist('dlGrp2', EL.filter(e => e.onglet_id === o.id).map(e => e.groupe))}
+    <div class="row2">${fld('Rubrique', selRub('e_g', o, x.groupe))}${fld('Date', `<input type="date" id="e_d" value="${esc(x.date || '')}">`)}</div>
     <div class="row2">${fld('Montant (€)', inpNum('e_m', x.montant))}${fld('Lien', inp('e_l', x.lien, 'type="url" inputmode="url"'))}</div>
     ${x.lien ? `<p style="margin:0">${lnk(x.lien)}</p>` : ''}
     ${fld('Note', `<textarea id="e_n">${esc(x.note || '')}</textarea>`)}
     <label class="check"><input type="checkbox" id="e_f"${x.fait ? ' checked' : ''}><span>Fait</span></label>
     <div class="foot"><button class="btn pri" type="submit">Enregistrer</button></div></form>`);
+  bindRub('e_g', o, () => elementForm(o, EL.find(y => y.id === x.id) || x));
   $('fe').onsubmit = async e => {
     e.preventDefault(); const f = $('e_f').checked;
-    try { EL = rep(EL, await upd('org_elements', x.id, { titre: val('e_t'), groupe: val('e_g'), date: val('e_d'), montant: nval('e_m'), lien: val('e_l'), note: val('e_n'), fait: f, fait_le: f ? x.fait_le || today() : null })); saveCache(); closeSheet(); } catch (err) { fail(err); }
+    try { const g = await lireRub('e_g', o); EL = rep(EL, await upd('org_elements', x.id, { titre: val('e_t'), groupe: g, date: val('e_d'), montant: nval('e_m'), lien: val('e_l'), note: val('e_n'), fait: f, fait_le: f ? x.fait_le || today() : null })); saveCache(); closeSheet(); } catch (err) { fail(err); }
   };
 }
 
@@ -1166,10 +1168,11 @@ function renderIdees(el) {
   } else corps = f(faites).length ? `<div class="colist">${f(faites).sort((a, b) => (b.faite_le || '').localeCompare(a.faite_le || '')).map(ligneIdee).join('')}</div>` : '';
   el.innerHTML = seg('iSeg', [['actives', `Idées (${act.length})`], ['faites', `Faites (${faites.length})`]], ideeSub)
     + `<form class="addco" id="iAdd"><input id="iTxt" placeholder="Noter une idée…" autocomplete="off" aria-label="Nouvelle idée"><button class="btn pri" type="submit" aria-label="Ajouter">+</button></form>`
-    + (cats.length > 1 ? `<div class="chips"><button class="chip" data-ic="" aria-pressed="${!ideeCat}">Toutes</button>${cats.map(c => `<button class="chip" data-ic="${esc(c)}" aria-pressed="${ideeCat === c}">${esc(c)}</button>`).join('')}</div>` : '')
+    + `<div class="chips">${cats.length ? `<button class="chip" data-ic="" aria-pressed="${!ideeCat}">Toutes</button>${cats.map(c => `<button class="chip" data-ic="${esc(c)}" aria-pressed="${ideeCat === c}">${esc(c)}</button>`).join('')}` : ''}<button class="chip" id="iGer" title="Gérer les catégories">⚙︎ Catégories</button></div>`
     + (corps || `<div class="empty">${ideeSub === 'actives' ? "<p>Note une idée en un mot, puis touche-la pour ajouter une catégorie, une note et un rappel à une date.</p><p>Le rappel arrive en notification (à activer dans les Réglages).</p>" : 'Aucune idée faite.'}</div>`);
   bindSeg('iSeg', k => { ideeSub = k; render(); });
   el.querySelectorAll('[data-ic]').forEach(b => b.onclick = () => { ideeCat = b.dataset.ic || null; render(); });
+  $('iGer').onclick = () => gererRubriques(ongletIdees(), closeSheet);
   $('iAdd').onsubmit = async e => { e.preventDefault(); const t = val('iTxt'); if (!t) return;
     try { const r = await ins('org_idees', { titre: t, categorie: ideeCat }); IDE = [r, ...IDE]; saveCache(); ideeForm(r, true); } catch (err) { fail(err); } };
   el.querySelectorAll('[data-ik]').forEach(b => b.onclick = async e => { e.stopPropagation(); const i = IDE.find(x => x.id === b.dataset.ik); const faite = i.statut !== 'faite';
@@ -1185,7 +1188,7 @@ async function ideeForm(i, nouvelle = false) {
   const sub = await currentSub().catch(() => null);
   openSheet(nouvelle ? 'Nouvelle idée' : 'Idée', `<form class="f" id="fi">
     ${fld('Idée', inp('i_t', i.titre, 'required'))}
-    ${fld('Catégorie', inp('i_c', i.categorie, 'list="dlCatI" placeholder="ex. Sortie, Cadeau, Maison…"'))}${dlist('dlCatI', CAT_I.concat(IDE.map(x => x.categorie)))}
+    ${fld('Catégorie', selRub('i_c', ongletIdees(), i.categorie))}
     ${fld('Note', `<textarea id="i_n" placeholder="Détails, adresse, prix…">${esc(i.note || '')}</textarea>`)}
     ${fld('Lien', inp('i_l', i.lien, 'type="url" inputmode="url" placeholder="https://"'))}${i.lien ? `<p style="margin:0">${lnk(i.lien)}</p>` : ''}
     <div class="box" style="margin:4px 0 0"><h3>🔔 Rappel</h3>
@@ -1199,9 +1202,10 @@ async function ideeForm(i, nouvelle = false) {
       <span class="spacer"></span><button class="btn pri" type="submit">Enregistrer</button></div></form>`);
   document.querySelectorAll('[data-rj]').forEach(b => b.onclick = () => { $('i_d').value = b.dataset.rj ? plusJours(+b.dataset.rj) : ''; if (!b.dataset.rj) $('i_h').value = ''; });
   document.querySelectorAll('#i_pour button').forEach(b => b.onclick = () => { pour = b.dataset.p; document.querySelectorAll('#i_pour button').forEach(x => x.setAttribute('aria-pressed', x === b)); });
-  const lire = () => { const f = $('i_f').checked; return { titre: val('i_t'), categorie: val('i_c'), note: val('i_n'), lien: val('i_l'), rappel_le: val('i_d'), rappel_heure: val('i_h'), rappel_pour: pour,
+  bindRub('i_c', ongletIdees(), () => ideeForm(IDE.find(x => x.id === i.id) || i));
+  const lire = () => { const f = $('i_f').checked; return { titre: val('i_t'), note: val('i_n'), lien: val('i_l'), rappel_le: val('i_d'), rappel_heure: val('i_h'), rappel_pour: pour,
     statut: f ? 'faite' : 'active', faite_le: f ? (i.faite_le || today()) : null }; };
-  const sauver = async () => { if (!$('fi').reportValidity()) return null; const r = await upd('org_idees', i.id, lire()); IDE = rep(IDE, r); saveCache(); return r; };
+  const sauver = async () => { if (!$('fi').reportValidity()) return null; const r = await upd('org_idees', i.id, { ...lire(), categorie: await lireRub('i_c', ongletIdees()) }); IDE = rep(IDE, r); saveCache(); return r; };
   $('fi').onsubmit = async e => { e.preventDefault(); try { const r = await sauver(); if (r) { closeSheet(); if (r.rappel_le && !sub) toast('Pense à activer les notifications dans les Réglages'); } } catch (err) { fail(err); } };
   $('i_ach').onclick = async () => { try { const r = await sauver(); if (!r) return; await ajouterAchat(r.titre, 'org', null, { note: r.note, lien: r.lien }); toast("Ajouté à la liste d'achats"); closeSheet(); } catch (err) { fail(err); } };
   $('i_cad').onclick = async () => { try { const r = await sauver(); if (!r) return; cadeauForm(null, { objet: r.titre, note: r.note, lien: r.lien }); } catch (err) { fail(err); } };
@@ -1249,6 +1253,69 @@ function lienIdee() {   // ouverture depuis une notification : …/organiseur/#i
   const i = IDE.find(x => x.id === m[1]); if (i) ideeForm(i);
 }
 if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => { if (e.data && e.data.url) { const h = new URL(e.data.url).hash; if (h) { location.hash = h; ideeLien = false; lienIdee(); } } });
+
+/* ---------- rubriques (listes libres) et catégories (idées) : liste de choix gérée ---------- */
+const ongletIdees = () => ON.find(o => o.type === 'idees');
+const rubUsees = o => o.type === 'idees' ? IDE.map(i => i.categorie) : EL.filter(e => e.onglet_id === o.id).map(e => e.groupe);
+const rubriquesDe = o => !o ? [] : uniq([...(Array.isArray(o.rubriques) ? o.rubriques : o.type === 'idees' ? CAT_I : []), ...rubUsees(o)]).sort((a, b) => a.localeCompare(b, 'fr'));
+const rubMot = o => o && o.type === 'idees' ? 'catégorie' : 'rubrique';
+// liste de choix : rubriques existantes, « + Nouvelle… » et « Gérer la liste… »
+function selRub(id, o, cur, { vide = 'Sans ' + rubMot(o), style = '' } = {}) {
+  const L = rubriquesDe(o);
+  return `<select id="${id}" aria-label="${rubMot(o)}"${style ? ` style="${style}"` : ''}><option value="">${esc(vide)}</option>${L.map(r => `<option value="${esc(r)}"${r === cur ? ' selected' : ''}>${esc(r)}</option>`).join('')}
+    <option value="__new">+ Nouvelle ${rubMot(o)}…</option><option value="__gerer">⚙︎ Gérer la liste…</option></select>
+    <input id="${id}_new" placeholder="Nouvelle ${rubMot(o)}" hidden${style ? ` style="${style}"` : ''} aria-label="Nouvelle ${rubMot(o)}">`;
+}
+// branche la liste de choix ; « Gérer » ouvre la gestion puis revient par retour()
+function bindRub(id, o, retour) {
+  const s = $(id), n = $(id + '_new'); let prec = s.value;
+  s.onchange = () => {
+    if (s.value === '__gerer') { s.value = prec; gererRubriques(o, retour); return; }
+    n.hidden = s.value !== '__new'; if (!n.hidden) n.focus(); else prec = s.value;
+  };
+}
+// valeur choisie ; une nouvelle rubrique est ajoutée à la liste de l'onglet
+async function lireRub(id, o) {
+  const s = $(id); if (s.value !== '__new') return s.value || null;
+  const v = ($(id + '_new').value || '').trim(); if (!v) return null;
+  if (!rubriquesDe(o).some(r => norm(r) === norm(v))) await majRubriques(o, [...rubriquesDe(o), v]);
+  return rubriquesDe(o).find(r => norm(r) === norm(v)) || v;
+}
+async function majRubriques(o, liste) { ON = rep(ON, await upd('org_onglets', o.id, { rubriques: uniq(liste) })); saveCache(); return ON.find(x => x.id === o.id); }
+function gererRubriques(o, retour) {
+  o = ON.find(x => x.id === o.id) || o;
+  const L = rubriquesDe(o), mot = rubMot(o), Mot = mot[0].toUpperCase() + mot.slice(1);
+  const nb = r => rubUsees(o).filter(x => x === r).length;
+  const back = retour || closeSheet;
+  openSheet(`${Mot}s · ${o.nom}`, `<p class="mini" style="margin-top:0">Renomme ou supprime. Supprimer une ${mot} ne supprime pas ce qu'elle contient : ces éléments passent « sans ${mot} ».</p>
+    ${L.length ? L.map((r, i) => `<div class="tabrow"><input data-rn="${i}" value="${esc(r)}" aria-label="Nom de la ${mot}" style="flex:1;min-width:150px"><span class="mini">${nb(r) ? plur(nb(r), 'élément') : 'vide'}</span>
+      <button class="iconbtn" data-rd="${i}" aria-label="Supprimer ${esc(r)}" title="Supprimer">🗑</button></div>`).join('') : `<p class="mini">Aucune ${mot}.</p>`}
+    <form class="addco" id="rNew" style="margin-top:10px"><input id="rNom" placeholder="Nouvelle ${mot}" aria-label="Nouvelle ${mot}"><button class="btn pri" type="submit">Ajouter</button></form>
+    <div class="foot"><button class="btn pri" type="button" id="rOk">Terminé</button></div>`, { back });
+  const table = o.type === 'idees' ? ['org_idees', 'categorie'] : ['org_elements', 'groupe'];
+  const remplacer = async (ancien, nouveau) => {
+    let q = sb.from(table[0]).update({ [table[1]]: nouveau }).eq(table[1], ancien);
+    q = o.type === 'idees' ? q.eq('foyer_id', foyer.id) : q.eq('onglet_id', o.id);
+    const { error } = await q; if (error) throw error;
+    if (o.type === 'idees') IDE = IDE.map(i => i.categorie === ancien ? { ...i, categorie: nouveau } : i);
+    else EL = EL.map(e => e.onglet_id === o.id && e.groupe === ancien ? { ...e, groupe: nouveau } : e);
+    if (o.type === 'idees' && ideeCat === ancien) ideeCat = nouveau;
+  };
+  document.querySelectorAll('[data-rn]').forEach(inpt => inpt.onchange = async () => {
+    const ancien = L[+inpt.dataset.rn], nouveau = inpt.value.trim();
+    if (!nouveau || nouveau === ancien) { inpt.value = ancien; return; }
+    try { await remplacer(ancien, nouveau); await majRubriques(o, L.map(r => r === ancien ? nouveau : r)); saveCache(); gererRubriques(o, retour); toast('Renommée'); } catch (e) { fail(e); }
+  });
+  document.querySelectorAll('[data-rd]').forEach(b => b.onclick = () => {
+    const r = L[+b.dataset.rd], n = nb(r);
+    const go = async () => { await remplacer(r, null); await majRubriques(o, L.filter(x => x !== r)); saveCache(); gererRubriques(o, retour); };
+    if (!n) go().catch(fail);
+    else confirmer(`Supprimer la ${mot}`, `Supprimer « <b>${esc(r)}</b> » ? Ses ${plur(n, 'élément')} restent, sans ${mot}.`, 'Supprimer', go, () => gererRubriques(o, retour));
+  });
+  $('rNew').onsubmit = async e => { e.preventDefault(); const v = val('rNom'); if (!v || L.some(r => norm(r) === norm(v))) return;
+    try { await majRubriques(o, [...L, v]); gererRubriques(o, retour); } catch (err) { fail(err); } };
+  $('rOk').onclick = back;
+}
 
 const TYPES = { voyages: 'Voyages', achats: 'Achats', cadeaux: 'Cadeaux', idees: 'Idées', liste: 'Liste libre' };
 async function openSettings() {
