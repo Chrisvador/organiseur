@@ -326,6 +326,12 @@ form.f{display:grid;gap:12px}
 .f .seg,.box .seg{max-width:100%;overflow:hidden}
 .f .seg button,.box .seg button{flex:1 1 0;min-width:0;white-space:normal;line-height:1.2;padding:8px 10px}
 @media (max-width:380px){.row3{grid-template-columns:repeat(2,minmax(0,1fr))}}
+/* cases à cocher : zone de toucher élargie, réponse immédiate */
+button,.co,.check,select{touch-action:manipulation}
+.cbox{position:relative;-webkit-tap-highlight-color:transparent}
+.cbox::after{content:"";position:absolute;inset:-12px}
+.cbox:active{transform:scale(.9)}
+[data-it].done .cdel{visibility:hidden}
 .lien{color:var(--acc);font-weight:700;text-decoration:none;word-break:break-all}
 .check{display:flex;align-items:center;gap:10px;background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:10px 12px;min-height:44px;cursor:pointer}
 .check input{width:22px;height:22px;accent-color:var(--acc)}

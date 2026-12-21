@@ -53,14 +53,19 @@ function toast(msg, ms = 2800) { const t = $('toast'); t.textContent = msg; t.hi
 const fail = e => { console.warn(e); toast((e && e.message) || 'Erreur'); };
 
 /* ---------- base de données ---------- */
-async function ins(t, row) { const r = await sb.from(t).insert({ foyer_id: foyer.id, ...row }).select().single(); if (r.error) throw r.error; return r.data; }
-async function insMany(t, rows) { if (!rows.length) return []; const r = await sb.from(t).insert(rows.map(x => ({ foyer_id: foyer.id, ...x }))).select(); if (r.error) throw r.error; return r.data; }
-async function upd(t, id, patch) { const r = await sb.from(t).update(patch).eq('id', id).select().single(); if (r.error) throw r.error; return r.data; }
-async function del(t, id) { const r = await sb.from(t).delete().eq('id', id); if (r.error) throw r.error; }
+let ecr = 0, seqE = 0, gesteT = 0;            // écritures en cours, compteur d'écritures, dernier toucher
+const suivi = async fn => { ecr++; seqE++; try { return await fn(); } finally { ecr--; } };
+document.addEventListener('pointerdown', () => { gesteT = Date.now(); }, { capture: true, passive: true });
+const ins = (...a) => suivi(() => ins_(...a)), insMany = (...a) => suivi(() => insMany_(...a)), upd = (...a) => suivi(() => upd_(...a)), del = (...a) => suivi(() => del_(...a));
+async function ins_(t, row) { const r = await sb.from(t).insert({ foyer_id: foyer.id, ...row }).select().single(); if (r.error) throw r.error; return r.data; }
+async function insMany_(t, rows) { if (!rows.length) return []; const r = await sb.from(t).insert(rows.map(x => ({ foyer_id: foyer.id, ...x }))).select(); if (r.error) throw r.error; return r.data; }
+async function upd_(t, id, patch) { const r = await sb.from(t).update(patch).eq('id', id).select().single(); if (r.error) throw r.error; return r.data; }
+async function del_(t, id) { const r = await sb.from(t).delete().eq('id', id); if (r.error) throw r.error; }
 const rep = (arr, row) => arr.some(x => x.id === row.id) ? arr.map(x => x.id === row.id ? row : x) : [...arr, row];
 
 function saveCache() { lss(CACHE, { uid: me && me.id, foyer, membres, ON, VY, VT, SA, AF, LI, AC, CA, EL, IDE, MAG, RC, CVA, CVV, CVS, PD, PV, PZ, MB }); }
 async function load() {
+  const seq0 = seqE;
   const q = (t, sel = '*') => sb.from(t).select(sel);
   const res = await Promise.all([
     q('foyer_membres'), q('org_onglets').order('ordre'), q('org_voyages').order('date_debut', { ascending: true, nullsFirst: false }),
@@ -74,6 +79,7 @@ async function load() {
   const [m, on, vy, vt, sa, af, li, ac, ca, el, ide, mag, rc, cva, cvv, cvs, pd, pv, pz, mb] = res;
   const orgErr = [on, vy, vt, sa, af, li, ac, ca, el, m].find(x => x.error);
   if (orgErr) { console.warn(orgErr.error); if (!ON.length) toast('Chargement impossible : ' + orgErr.error.message); return; }
+  if (ON.length && (ecr || seqE !== seq0)) { clearTimeout(rtT); rtT = setTimeout(rafraichir, 700); return; }   // modifié entre-temps : on relira
   membres = m.data; ON = on.data; VY = vy.data; VT = vt.data; SA = sa.data; AF = af.data; LI = li.data; AC = ac.data; CA = ca.data; EL = el.data; IDE = ide.error ? IDE : ide.data;
   // passerelles : une app absente ne bloque pas l'organiseur
   MAG = mag.error ? MAG : mag.data; RC = rc.error ? RC : rc.data;
@@ -87,6 +93,25 @@ async function ongletsParDefaut() {
   try { ON = await insMany('org_onglets', [
     { nom: 'Voyages', icone: '✈️', type: 'voyages', ordre: 0 }, { nom: 'Achats', icone: '🛒', type: 'achats', ordre: 1 },
     { nom: 'Cadeaux', icone: '🎁', type: 'cadeaux', ordre: 2 }, { nom: 'Idées', icone: '💡', type: 'idees', ordre: 3 }]); ON.sort((a, b) => a.ordre - b.ordre); } catch (e) { fail(e); }
+}
+
+/* ---------- cases à cocher : effet immédiat à l'écran, enregistrement en arrière-plan ---------- */
+const files = {};
+let renduT = null;
+function bascule(b) { const row = b.closest('.co'), on = !row.classList.contains('done'); row.classList.toggle('done', on); b.textContent = on ? '✓' : ''; return on; }
+// enregistre dans l'ordre des touchers, élément par élément ; en cas d'échec on relit la base
+function enFile(cle, fn) {
+  saveCache(); ecr++; seqE++;
+  files[cle] = (files[cle] || Promise.resolve()).then(fn).catch(e => { fail(e); clearTimeout(rtT); rtT = setTimeout(rafraichir, 1500); }).finally(() => { ecr--; });
+}
+// redessine un peu après le dernier toucher, pour ne pas déplacer les lignes sous le doigt
+function planRendu(fn, delai = 900) { clearTimeout(renduT); renduT = setTimeout(() => { if (Date.now() - gesteT < delai) planRendu(fn, delai); else fn(); }, delai); }
+const planVoyage = id => planRendu(() => { if (sheetKey === 'voy:' + id) openVoyage(id); });
+const local = (arr, id, patch) => arr.map(x => x.id === id ? { ...x, ...patch } : x);
+function cocheTache(id, on) { const patch = { fait: on, fait_le: on ? today() : null }; VT = local(VT, id, patch); enFile('t' + id, () => upd('org_voyage_taches', id, patch)); }
+function cochePrep(p, pid, on) {
+  const maj = d => ({ ...d, prep: pvPrep(d).map(y => y.id === pid ? { ...y, ok: on } : y) });
+  PV = PV.map(x => pvKey(x) === pvKey(p) ? { ...x, data: maj(x.data) } : x); enFile('p' + pvKey(p), () => pvSave(p, maj));
 }
 
 /* ---------- navigation par onglets ---------- */
@@ -222,7 +247,8 @@ const zonesListe = () => uniq(['bonaire', 'polynesie', ...PZ.filter(z => !(z.dat
 const carnetEcriture = () => (MB.find(m => m.role === 'proprietaire' || m.role === 'editeur') || {}).carnet_id || null;
 const lienPlongee = p => PLONGEE_URL + '#voyage=' + encodeURIComponent(p.doc_id);
 const pvAVenir = p => !(pvFin(p.data) && pvFin(p.data) < today());
-async function pvSave(p, fn) {   // relit le voyage dans le carnet, applique la modification, enregistre (le carnet voit le changement)
+const pvSave = (p, fn) => suivi(() => pvSave_(p, fn));
+async function pvSave_(p, fn) {   // relit le voyage dans le carnet, applique la modification, enregistre (le carnet voit le changement)
   const r = await sb.from('docs').select('data').eq('carnet_id', p.carnet_id).eq('collection', 'voyages').eq('doc_id', p.doc_id).single();
   if (r.error) throw r.error;
   const data = fn(JSON.parse(JSON.stringify(r.data.data || {})));
@@ -320,13 +346,10 @@ function renderVoyages(el) {
       + quiBar() + (afaire.length ? `<p class="mini" style="margin-top:0">Toutes les choses à faire des voyages à venir, de la plus urgente à la moins pressée. Coche directement ici.</p>${parDate(afaire, u => ligneU(u, { voyageNom: avenir.length > 1, global: true }), { faits: false })}`
         : '<div class="empty">Rien à faire pour les voyages à venir.</div>');
     bindSeg('vSeg', k => { voySub = k; render(); }); bindQui(render);
-    el.querySelectorAll('[data-tk],[data-ppk]').forEach(b => b.onclick = async e => {
-      e.stopPropagation(); const row = b.closest('.co'), vid = (row.dataset.vo) || (afaire.find(u => u.id === (b.dataset.tk || b.dataset.ppk)) || {}).v.id, v = voyage(vid);
-      try {
-        if (b.dataset.tk) { const x = VT.find(y => y.id === b.dataset.tk); VT = rep(VT, await upd('org_voyage_taches', x.id, { fait: !x.fait, fait_le: x.fait ? null : today() })); }
-        else await pvSave(pvOf(v), d => ({ ...d, prep: pvPrep(d).map(y => y.id === b.dataset.ppk ? { ...y, ok: !y.ok } : y) }));
-        saveCache(); render(); toast('Fait');
-      } catch (err) { fail(err); }
+    el.querySelectorAll('[data-tk],[data-ppk]').forEach(b => b.onclick = e => {
+      e.stopPropagation(); const v = voyage(b.closest('.co').dataset.vo), on = bascule(b);
+      if (b.dataset.tk) cocheTache(b.dataset.tk, on); else cochePrep(pvOf(v), b.dataset.ppk, on);
+      planRendu(render);
     });
     el.querySelectorAll('.co').forEach(d => d.onclick = e => { if (e.target.closest('.cbox')) return;
       const id = d.dataset.ta || d.dataset.pp, u = afaire.find(y => y.id === id); if (!u) return;
@@ -510,15 +533,12 @@ function bindPrep(v) {
       saveCache(); openVoyage(v.id);
     } catch (e) { fail(e); } };
   const majP = fn => pvSave(pvOf(v), d => ({ ...d, prep: fn(pvPrep(d).map(x => ({ ...x }))) })).then(() => openVoyage(v.id)).catch(fail);
-  document.querySelectorAll('[data-ppk]').forEach(b => b.onclick = e => { e.stopPropagation(); majP(L => L.map(x => x.id === b.dataset.ppk ? { ...x, ok: !x.ok } : x)); });
+  document.querySelectorAll('[data-ppk]').forEach(b => b.onclick = e => { e.stopPropagation(); cochePrep(pvOf(v), b.dataset.ppk, bascule(b)); planVoyage(v.id); });
   document.querySelectorAll('[data-ppd]').forEach(b => b.onclick = e => { e.stopPropagation(); majP(L => L.filter(x => x.id !== b.dataset.ppd)); });
   document.querySelectorAll('[data-pp]').forEach(d => d.onclick = e => { if (e.target.closest('.cbox,.cdel')) return; prepPlongeeForm(v, d.dataset.pp); });
   $('tAdd').onsubmit = e => { e.preventDefault(); const t = val('tTxt'); lss('og-tcat', $('tCat').value); if (t) add(t, $('tCat').value, val('tDate')); };
   document.querySelectorAll('[data-sg]').forEach(b => b.onclick = () => add(b.dataset.sg, SUGG_T.find(s => s[0] === b.dataset.sg)[1]));
-  document.querySelectorAll('[data-tk]').forEach(b => b.onclick = async e => {
-    e.stopPropagation(); const x = VT.find(y => y.id === b.dataset.tk);
-    try { VT = rep(VT, await upd('org_voyage_taches', x.id, { fait: !x.fait, fait_le: x.fait ? null : today() })); saveCache(); openVoyage(v.id); } catch (err) { fail(err); }
-  });
+  document.querySelectorAll('[data-tk]').forEach(b => b.onclick = e => { e.stopPropagation(); cocheTache(b.dataset.tk, bascule(b)); planVoyage(v.id); });
   document.querySelectorAll('[data-td]').forEach(b => b.onclick = async e => { e.stopPropagation(); try { await del('org_voyage_taches', b.dataset.td); VT = VT.filter(y => y.id !== b.dataset.td); saveCache(); openVoyage(v.id); } catch (err) { fail(err); } });
   document.querySelectorAll('[data-ta]').forEach(d => d.onclick = e => { if (e.target.closest('.cbox,.cdel')) return; tacheForm(v, VT.find(y => y.id === d.dataset.ta)); });
 }
@@ -570,9 +590,9 @@ function bindBag(v) {
   $('aAdd').onsubmit = e => { e.preventDefault(); const t = val('aTxt'); if (t) add(t, null); };
   $('aSac').onchange = () => { lastSac[v.id] = $('aSac').value; };
   document.querySelectorAll('[data-as]').forEach(b => b.onclick = () => add(b.dataset.as, SUGG_A.find(s => s[0] === b.dataset.as)[1]));
-  document.querySelectorAll('[data-ak]').forEach(b => b.onclick = async e => {
-    e.stopPropagation(); const a = AF.find(y => y.id === b.dataset.ak);
-    try { AF = rep(AF, await upd('org_affaires', a.id, { emballe: !a.emballe })); saveCache(); openVoyage(v.id); } catch (err) { fail(err); }
+  document.querySelectorAll('[data-ak]').forEach(b => b.onclick = e => {
+    e.stopPropagation(); const id = b.dataset.ak, emballe = bascule(b);
+    AF = local(AF, id, { emballe }); enFile('a' + id, () => upd('org_affaires', id, { emballe })); planVoyage(v.id);
   });
   document.querySelectorAll('[data-am]').forEach(s => { s.onclick = e => e.stopPropagation(); s.onchange = async () => { try { AF = rep(AF, await upd('org_affaires', s.dataset.am, { sac_id: s.value || null })); saveCache(); openVoyage(v.id); } catch (err) { fail(err); } }; });
   document.querySelectorAll('[data-ad]').forEach(b => b.onclick = async e => { e.stopPropagation(); try { await del('org_affaires', b.dataset.ad); AF = AF.filter(y => y.id !== b.dataset.ad); saveCache(); openVoyage(v.id); } catch (err) { fail(err); } });
@@ -699,14 +719,15 @@ const UNI = { kg: 'kg', sachet: 'sachets', boite: 'boîtes', piece: 'pièces', u
 function chatsAlerte() {
   return PD.filter(p => Number(p.conso_jour) > 0 && Math.floor(stockEst(p) / Number(p.conso_jour)) <= (p.seuil_jours || 7));
 }
-// Tout ce qui reste à acheter, toutes apps confondues
-function aAcheter() {
+// À acheter, toutes apps confondues : ce qui reste, plus ce qui est coché (ok) et pas encore vidé
+const aAcheter = () => listeAchats().filter(x => !x.ok);
+function listeAchats() {
   const out = [];
-  for (const a of AC.filter(x => !x.fait)) { const l = LI.find(y => y.id === a.liste_id); if (l && l.archive) continue;
-    out.push({ src: 'org', id: a.id, nom: a.nom, q: qte(a.quantite, a.unite), g: a.boutique_id || (l && l.boutique_id) || null, info: [a.liste_id && '📋 ' + listeNom(a.liste_id), a.note, a.prix != null && eur(a.prix)], raw: a }); }
-  for (const c of RC.filter(x => !x.coche)) out.push({ src: 'recettes', id: c.id, nom: c.nom, q: qte(c.quantite, c.unite), g: c.magasin_id || null, info: [c.note], raw: c });
-  for (const c of CVA.filter(x => !x.fait)) { const v = CVV.find(y => y.id === c.vin_id); const m = magCave(c); out.push({ src: 'cave', id: c.id, nom: c.libelle, q: c.quantite > 1 ? c.quantite + ' btl' : '1 btl', g: m ? m.id : 'cave', info: [v && v.domaine && !norm(c.libelle).includes(norm(v.domaine)) ? v.domaine : null, c.note], raw: c }); }
-  for (const p of chatsAlerte()) { const j = Math.floor(stockEst(p) / Number(p.conso_jour)), m = magFournisseur(p.fournisseur); out.push({ src: 'chats', id: p.id, nom: p.nom, q: '', g: m ? m.id : 'chats', info: [j <= 0 ? 'rupture estimée' : `reste ~${j} j`, !m && p.fournisseur], raw: p }); }
+  for (const a of AC.filter(x => !x.fait || x.panier)) { const l = LI.find(y => y.id === a.liste_id); if (l && l.archive) continue;
+    out.push({ src: 'org', ok: !!a.fait, id: a.id, nom: a.nom, q: qte(a.quantite, a.unite), g: a.boutique_id || (l && l.boutique_id) || null, info: [a.liste_id && '📋 ' + listeNom(a.liste_id), a.note, a.prix != null && eur(a.prix)], raw: a }); }
+  for (const c of RC) out.push({ src: 'recettes', ok: !!c.coche, id: c.id, nom: c.nom, q: qte(c.quantite, c.unite), g: c.magasin_id || null, info: [c.note], raw: c });
+  for (const c of CVA.filter(x => !x.fait)) { const v = CVV.find(y => y.id === c.vin_id); const m = magCave(c); out.push({ src: 'cave', ok: !!c.panier, id: c.id, nom: c.libelle, q: c.quantite > 1 ? c.quantite + ' btl' : '1 btl', g: m ? m.id : 'cave', info: [v && v.domaine && !norm(c.libelle).includes(norm(v.domaine)) ? v.domaine : null, c.note], raw: c }); }
+  for (const p of chatsAlerte()) { const j = Math.floor(stockEst(p) / Number(p.conso_jour)), m = magFournisseur(p.fournisseur); out.push({ src: 'chats', ok: !!p.panier, id: p.id, nom: p.nom, q: '', g: m ? m.id : 'chats', info: [j <= 0 ? 'rupture estimée' : `reste ~${j} j`, !m && p.fournisseur], raw: p }); }
   return out;
 }
 const gNom = g => g === null ? 'Sans boutique' : g === 'cave' ? '🍷 Cave · sans caviste' : g === 'chats' ? '🐈 Chats · sans boutique' : (magIcone(MAG.find(m => m.id === g)) + ' ' + (magNom(g) || 'Boutique supprimée')).trim();
@@ -734,31 +755,32 @@ function renderAchats(el) {
 function ligneAchat(x, { avecSrc = true } = {}) {
   const info = x.info.filter(Boolean).join(' · ');
   const cadeau = x.src === 'org' && CA.find(c => c.achat_id === x.id);
-  return `<div class="co" data-it="${x.src}:${x.id}"><button class="cbox" data-ck="${x.src}:${x.id}" aria-label="Acheté : ${esc(x.nom)}"></button>
+  return `<div class="co${x.ok ? ' done' : ''}" data-it="${x.src}:${x.id}"><button class="cbox" data-ck="${x.src}:${x.id}" aria-label="Acheté : ${esc(x.nom)}">${x.ok ? '✓' : ''}</button>
     <div class="cbody"><div>${x.q ? `<b>${esc(x.q)}</b> ` : ''}${esc(x.nom)}${x.src === 'org' ? pastille(x.raw) : ''}${avecSrc && x.src !== 'org' ? `<span class="src ${x.src}">${SRC[x.src]}</span>` : ''}${cadeau ? '<span class="src cadeau">Cadeau</span>' : ''}</div>${info ? `<small>${esc(info)}</small>` : ''}</div>
     <span></span>${x.src === 'chats' ? '<span></span>' : `<button class="cdel" data-dl="${x.src}:${x.id}" aria-label="Retirer ${esc(x.nom)}">✕</button>`}</div>`;
 }
 function renderAcheter(el) {
-  const tousG = aAcheter().filter(x => x.src !== 'org' || quiOk(x.raw)), gs = [...new Set(tousG.map(x => x.g))];
+  const tousG = listeAchats().filter(x => x.src !== 'org' || quiOk(x.raw)), gs = [...new Set(tousG.map(x => x.g))];
   if (boutF !== null && !gs.includes(boutF === '_' ? null : boutF)) boutF = null;
   const all = tousG.filter(x => boutF === null || x.g === (boutF === '_' ? null : boutF)), items = all.filter(x => srcF === 'tous' || x.src === srcF);
-  const cnt = k => all.filter(x => k === 'tous' || x.src === k).length;
+  const cnt = k => all.filter(x => !x.ok).filter(x => k === 'tous' || x.src === k).length;
   const ordreG = [...MAG.map(m => m.id), 'cave', 'chats', null];
   let corps = '';
   for (const g of [...new Set(items.map(x => x.g))].sort((a, b) => ordreG.indexOf(a) - ordreG.indexOf(b))) {
     const its = items.filter(x => x.g === g).sort((a, b) => a.nom.localeCompare(b.nom, 'fr'));
-    corps += `<h3 class="group">${esc(gNom(g))} <small>${plur(its.length, 'article')}</small></h3><div class="colist">${its.map(x => ligneAchat(x)).join('')}</div>`;
+    corps += `<h3 class="group">${esc(gNom(g))} <small>${its.some(x => !x.ok) ? plur(its.filter(x => !x.ok).length, 'article') : 'tout est coché'}</small></h3><div class="colist">${its.map(x => ligneAchat(x)).join('')}</div>`;
   }
-  const selBout = gs.length > 1 ? `<div class="tools"><select class="search" id="acBq" aria-label="Filtrer par boutique" style="flex:1"><option value="">🏬 Toutes les boutiques (${tousG.length})</option>${gs.slice().sort((a, b) => gNom(a).localeCompare(gNom(b), 'fr')).map(g => `<option value="${g === null ? '_' : esc(g)}"${(g === null ? '_' : g) === boutF ? ' selected' : ''}>${esc(gNom(g))} (${tousG.filter(x => x.g === g).length})</option>`).join('')}</select></div>` : '';
+  const selBout = gs.length > 1 ? `<div class="tools"><select class="search" id="acBq" aria-label="Filtrer par boutique" style="flex:1"><option value="">🏬 Toutes les boutiques (${tousG.filter(x => !x.ok).length})</option>${gs.slice().sort((a, b) => gNom(a).localeCompare(gNom(b), 'fr')).map(g => `<option value="${g === null ? '_' : esc(g)}"${(g === null ? '_' : g) === boutF ? ' selected' : ''}>${esc(gNom(g))} (${tousG.filter(x => x.g === g && !x.ok).length})</option>`).join('')}</select></div>` : '';
   el.innerHTML = quiBar() + selBout + `
     <div class="chips" role="group" aria-label="Origine">${[['tous', 'Tout'], ['org', '📋 Organiseur'], ['recettes', '🍳 Recettes'], ['cave', '🍷 Cave'], ['chats', '🐈 Chats']].map(([k, l]) => `<button class="chip" data-sf="${k}" aria-pressed="${srcF === k}">${l} <small>${cnt(k)}</small></button>`).join('')}</div>
     ${corps || `<div class="empty">${all.length ? 'Rien pour ce filtre.' : '<p>Rien à acheter pour l\'instant.</p><p>Cette liste regroupe tes achats, la liste de courses des recettes, les vins à racheter de la cave et les produits des chats bientôt épuisés.</p>'}</div>`}
-    ${items.length ? `<div class="foot" style="margin-top:18px"><button class="btn" id="acShare">${I_SHARE}Partager la liste</button></div>` : ''}`;
+    ${items.length ? `<div class="foot" style="margin-top:18px"><button class="btn" id="acShare">${I_SHARE}Partager la liste</button>${btnVider(items)}</div>` : ''}`;
+  bindVider(items, null);
   el.querySelectorAll('[data-sf]').forEach(b => b.onclick = () => { srcF = b.dataset.sf; render(); }); bindQui(render);
   if ($('acBq')) $('acBq').onchange = () => { boutF = $('acBq').value || null; lss('og-bout', boutF); render(); };
   bindAchats(el, all);
   if ($('acShare')) $('acShare').onclick = () => partagerTexte('À acheter', [...new Set(items.map(x => x.g))]
-    .map(g => `${gNom(g)}\n${items.filter(x => x.g === g).map(x => `☐ ${x.q ? x.q + ' ' : ''}${x.nom}`).join('\n')}`).join('\n\n'));
+    .map(g => `${gNom(g)}\n${items.filter(x => x.g === g).map(x => `${x.ok ? '☑' : '☐'} ${x.q ? x.q + ' ' : ''}${x.nom}`).join('\n')}`).join('\n\n'));
 }
 function parseArticle(t) {
   const m = t.match(/^(\d+(?:[.,]\d+)?)\s*(kg|g|l|cl|ml|btl|bouteilles?|x|×)?\s+(.+)$/i);
@@ -773,50 +795,75 @@ async function ajouterAchat(t, dest, mag, extra = {}) {
   else AC = [...AC, await ins('org_achats', { nom: a.nom, quantite: a.quantite, unite: a.unite, boutique_id: mag, ...extra })];
   saveCache();
 }
-function trouve(key, all) { const [src, id] = key.split(':'); return (all || aAcheter()).find(x => x.src === src && x.id === id); }
+function trouve(key, all) { const [src, id] = key.split(':'); return (all || listeAchats()).find(x => x.src === src && x.id === id); }
 function bindAchats(el, all, retour) {
-  el.querySelectorAll('[data-ck]').forEach(b => b.onclick = e => { e.stopPropagation(); const x = trouve(b.dataset.ck, all); if (x) acheter(x, retour); });
+  el.querySelectorAll('[data-ck]').forEach(b => b.onclick = e => { e.stopPropagation(); const x = trouve(b.dataset.ck, all); if (x) cocherAchat(b, x, retour); });
   el.querySelectorAll('[data-dl]').forEach(b => b.onclick = e => { e.stopPropagation(); const x = trouve(b.dataset.dl, all); if (x) retirer(x, retour); });
   el.querySelectorAll('[data-it]').forEach(d => d.onclick = e => { if (e.target.closest('.cbox,.cdel,a')) return; const x = trouve(d.dataset.it, all); if (x) editerAchat(x, retour); });
 }
-// Cocher = acheté : met à jour l'app d'origine et garde une trace dans l'historique
-async function acheter(x, retour) {
-  const done = () => { saveCache(); if (retour) retour(); else { closeSheetSilencieux(); render(); } };
-  try {
-    if (x.src === 'org') {
-      AC = rep(AC, await upd('org_achats', x.id, { fait: true, fait_le: today() }));
-      const c = CA.find(y => y.achat_id === x.id && y.statut === 'idee'); if (c) CA = rep(CA, await upd('org_cadeaux', c.id, { statut: 'achete', prix: c.prix ?? x.raw.prix }));
-      toast(c ? 'Acheté · cadeau mis à jour' : 'Acheté'); done();
-    } else if (x.src === 'recettes') {
-      RC = rep(RC, await upd('rec_courses', x.id, { coche: true }));
-      AC = [...AC, await ins('org_achats', { nom: x.raw.nom, quantite: x.raw.quantite, unite: x.raw.unite, boutique_id: x.raw.magasin_id, fait: true, fait_le: today(), origine: 'recettes', origine_id: x.id })];
-      toast('Coché aussi dans les recettes'); done();
-    } else if (x.src === 'cave') recevoirVin(x, retour);
-    else achatChat(x, retour);
-  } catch (e) { fail(e); }
+// Cocher = dans le panier : reste barré dans la liste jusqu'à « Vider les cochés »
+function cocherAchat(b, x, retour) {
+  const on = bascule(b), id = x.id;
+  if (x.src === 'org') {
+    const patch = { fait: on, fait_le: on ? today() : null, panier: on }; AC = local(AC, id, patch); enFile('o' + id, () => upd('org_achats', id, patch));
+    const c = CA.find(y => y.achat_id === id && y.statut === (on ? 'idee' : 'achete'));   // cadeau lié : suit la case
+    if (c) { const pc = on ? { statut: 'achete', prix: c.prix ?? x.raw.prix ?? null } : { statut: 'idee' }; CA = local(CA, c.id, pc); enFile('o' + id, () => upd('org_cadeaux', c.id, pc)); }
+  } else if (x.src === 'recettes') { RC = local(RC, id, { coche: on }); enFile('r' + id, () => upd('rec_courses', id, { coche: on })); }
+  else if (x.src === 'cave') { CVA = local(CVA, id, { panier: on }); enFile('v' + id, () => upd('cave_achats', id, { panier: on })); }
+  else { PD = local(PD, id, { panier: on }); enFile('c' + id, () => upd('chat_produits', id, { panier: on })); }
+  const bv = $('acVide');   // le bouton suit tout de suite
+  if (bv) { const n = $(retour ? 'sheet' : 'view').querySelectorAll('[data-it].done').length; bv.hidden = !n; bv.textContent = `Vider les cochés (${n})`; }
+  const k = sheetKey; planRendu(() => { if (!retour) render(); else if (sheetKey === k) retour(); });
 }
-function closeSheetSilencieux() { if (!$('sheet').hidden) { sheetKey = null; $('sheet').hidden = true; $('sheet').innerHTML = ''; document.body.style.overflow = ''; } }
-function recevoirVin(x, retour) {
-  const a = x.raw, v = CVV.find(y => y.id === a.vin_id);
-  openSheet('Vin acheté', `<form class="f" id="fr"><p style="margin:0"><b>${esc(a.libelle)}</b>${a.caviste_id ? ' · ' + esc(cavNom(a.caviste_id)) : ''}</p>
-    ${v ? fld('Bouteilles à remettre en cave', `<input id="r_n" type="text" inputmode="numeric" value="${a.quantite || 1}">`, 'Le stock de la cave est mis à jour.') : '<p class="status">Ce vin n\'est pas (ou plus) dans la cave : l\'achat est simplement marqué comme reçu. Ajoute la bouteille dans l\'app cave si besoin.</p>'}
-    ${fld('Prix total (€)', inpNum('r_px', null, 'Facultatif, pour l\'historique'))}
-    <div class="foot"><a class="btn" href="${APPS.cave}" target="_blank" rel="noopener">Ouvrir la cave</a><span class="spacer"></span><button class="btn pri" type="submit">Marquer acheté</button></div></form>`, { back: retour || null });
-  $('fr').onsubmit = async e => {
-    e.preventDefault();
-    try {
-      const n = v ? Math.max(0, parseInt(val('r_n'), 10) || 0) : 0;
-      if (v && n) {
-        const m = await ins('cave_mouvements', { vin_id: v.id, date: today(), quantite: n, commentaire: a.caviste_id ? `Racheté chez ${cavNom(a.caviste_id)}` : 'Racheté' });
-        const r = await upd('cave_vins', v.id, { quantite: v.quantite + n, ...(a.caviste_id ? { caviste_id: a.caviste_id } : {}) });
-        CVV = rep(CVV, { ...v, quantite: r.quantite, caviste_id: r.caviste_id }); void m;
-      }
-      CVA = rep(CVA, await upd('cave_achats', a.id, { fait: true, fait_le: today() }));
-      AC = [...AC, await ins('org_achats', { nom: a.libelle, quantite: n || a.quantite, unite: 'btl', prix: nval('r_px'), fait: true, fait_le: today(), origine: 'cave', origine_id: a.id, boutique_id: (magCave(a) || {}).id || null })];
-      saveCache(); toast(n ? `${n} bouteille${n > 1 ? 's' : ''} remise${n > 1 ? 's' : ''} en cave` : 'Achat marqué comme reçu');
-      if (retour) retour(); else closeSheet();
-    } catch (err) { fail(err); }
+const btnVider = items => { const n = items.filter(x => x.ok).length; return `<button class="btn pri" id="acVide"${n ? '' : ' hidden'}>Vider les cochés (${n})</button>`; };
+function bindVider(items, retour) {
+  const cles = new Set(items.map(x => x.src + ':' + x.id));   // seulement ce qui est affiché (filtres compris), dans son état actuel
+  if ($('acVide')) $('acVide').onclick = () => viderCoches(listeAchats().filter(x => x.ok && cles.has(x.src + ':' + x.id)), retour);
+}
+function viderCoches(X, retour) {
+  if (!X.length) return;
+  const vins = X.filter(x => x.src === 'cave'), pds = X.filter(x => x.src === 'chats'), fin = () => { saveCache(); if (retour) retour(); else closeSheet(); };
+  const ids = src => X.filter(x => x.src === src).map(x => x.id);
+  const simples = async () => {   // organiseur : reste dans l'historique ; courses : retirées, la base garde la trace dans l'historique
+    await Promise.all(Object.values(files));   // cases encore en cours d'enregistrement
+    const o = ids('org'), r = ids('recettes');
+    if (o.length) { await suivi(async () => { const q = await sb.from('org_achats').update({ panier: false }).in('id', o); if (q.error) throw q.error; }); AC = AC.map(a => o.includes(a.id) ? { ...a, panier: false } : a); }
+    if (r.length) { await suivi(async () => { const q = await sb.from('rec_courses').delete().in('id', r); if (q.error) throw q.error; }); RC = RC.filter(c => !r.includes(c.id)); clearTimeout(rtT); rtT = setTimeout(rafraichir, 500); }
   };
+  if (!vins.length && !pds.length) { const b = $('acVide'); b.disabled = true; simples().then(() => { fin(); toast(`${plur(X.length, 'article')} ${X.length > 1 ? 'rangés' : 'rangé'} dans l'historique`); }).catch(e => { b.disabled = false; fail(e); }); return; }
+  openSheet('Vider les cochés', `<form class="f" id="fvi">
+    ${vins.length ? `<div class="box" style="margin:0"><h3>🍷 Bouteilles à ranger en cave</h3>${vins.map((x, i) => { const v = CVV.find(y => y.id === x.raw.vin_id);
+      return v ? fld(esc(x.nom), `<input id="vi_v${i}" type="text" inputmode="numeric" value="${x.raw.quantite || 1}">`) : `<p class="mini">${esc(x.nom)} : pas dans la cave, l'achat est seulement marqué comme fait.</p>`; }).join('')}</div>` : ''}
+    ${pds.length ? `<div class="box" style="margin:0"><h3>🐈 Quantités pour les chats</h3>${pds.map((x, i) => fld(`${esc(x.nom)} (${esc(UNI[x.raw.unite] || x.raw.unite || '')})`, inpNum('vi_c' + i, null, 'Quantité achetée'))).join('')}<p class="mini">Vide : le produit reste dans la liste, son stock n'est pas modifié.</p></div>` : ''}
+    <p class="err" id="vi_err"></p><div class="foot"><button class="btn pri" type="submit" id="vi_ok">Vider les cochés</button></div></form>`, { back: retour || null });
+  $('fvi').onsubmit = async e => {
+    e.preventDefault(); $('vi_ok').disabled = true;
+    const nv = vins.map((x, i) => $('vi_v' + i) ? Math.max(0, parseInt(val('vi_v' + i), 10) || 0) : 0), nc = pds.map((x, i) => nval('vi_c' + i));
+    try {
+      await simples();
+      for (let i = 0; i < vins.length; i++) if (CVA.some(c => c.id === vins[i].id && !c.fait)) await rangerVin(vins[i].raw, nv[i]);
+      for (let i = 0; i < pds.length; i++) if (nc[i] > 0 && PD.some(p => p.id === pds[i].id && p.panier)) await stockerChat(PD.find(p => p.id === pds[i].id), nc[i], null);
+      fin(); toast('Liste vidée, stocks mis à jour');
+    } catch (err) { saveCache(); if ($('vi_err')) { $('vi_err').textContent = err.message; $('vi_ok').disabled = false; } else fail(err); }
+  };
+}
+// vin acheté : bouteilles remises en cave, ligne « à racheter » close, trace dans l'historique
+async function rangerVin(a, n) {
+  const v = CVV.find(y => y.id === a.vin_id), bq = (magCave(a) || {}).id || null;
+  CVA = rep(CVA, await upd('cave_achats', a.id, { fait: true, fait_le: today(), panier: false }));   // d'abord, pour ne jamais compter deux fois
+  if (v && n) {
+    await ins('cave_mouvements', { vin_id: v.id, date: today(), quantite: n, commentaire: a.caviste_id ? `Racheté chez ${cavNom(a.caviste_id)}` : 'Racheté' });
+    const r = await upd('cave_vins', v.id, { quantite: v.quantite + n, ...(a.caviste_id ? { caviste_id: a.caviste_id } : {}) });
+    CVV = rep(CVV, { ...v, quantite: r.quantite, caviste_id: r.caviste_id });
+  }
+  AC = [...AC, await ins('org_achats', { nom: a.libelle, quantite: n || a.quantite, unite: 'btl', fait: true, fait_le: today(), origine: 'cave', origine_id: a.id, boutique_id: bq })];
+}
+// produit des chats acheté : stock mis à jour, trace dans l'historique
+async function stockerChat(p, q, px) {
+  const u = UNI[p.unite] || p.unite || '';
+  PD = rep(PD, await upd('chat_produits', p.id, { stock_ref: +(stockEst(p) + q).toFixed(2), date_ref: today(), derniere_notif: null, panier: false }));
+  await ins('chat_mouvements', { produit_id: p.id, type: 'achat', quantite: q, prix_eur: px, date: today() });
+  AC = [...AC, await ins('org_achats', { nom: p.nom, quantite: q, unite: p.unite === 'kg' ? 'kg' : u, prix: px, fait: true, fait_le: today(), origine: 'chats', origine_id: p.id, boutique_id: (magFournisseur(p.fournisseur) || {}).id || null })];
 }
 function achatChat(x, retour) {
   const p = x.raw, u = UNI[p.unite] || p.unite || '';
@@ -833,9 +880,7 @@ function achatChat(x, retour) {
     e.preventDefault(); const q = nval('c_q'), px = nval('c_px');
     if (!q || q <= 0) { $('c_err').textContent = 'Indique la quantité achetée.'; return; }
     try {
-      await ins('chat_mouvements', { produit_id: p.id, type: 'achat', quantite: q, prix_eur: px, date: today() });
-      PD = rep(PD, await upd('chat_produits', p.id, { stock_ref: +(stockEst(p) + q).toFixed(2), date_ref: today(), derniere_notif: null }));
-      AC = [...AC, await ins('org_achats', { nom: p.nom, quantite: q, unite: p.unite === 'kg' ? 'kg' : u, prix: px, fait: true, fait_le: today(), origine: 'chats', origine_id: p.id, boutique_id: (magFournisseur(p.fournisseur) || {}).id || null })];
+      await stockerChat(PD.find(y => y.id === p.id) || p, q, px);
       saveCache(); toast('Stock des chats mis à jour'); if (retour) retour(); else closeSheet();
     } catch (err) { $('c_err').textContent = err.message; }
   };
@@ -925,7 +970,7 @@ function achatForm(a, retour, defauts = {}) {
   $('o_f').onchange = () => { $('o_dF').hidden = !$('o_f').checked; };
   $('fo').onsubmit = async e => {
     e.preventDefault(); const f = $('o_f').checked;
-    const row = { nom: val('o_nom'), secret: lireSecret('o_s', a), pour: lireQui('o_q', a.pour ?? null), quantite: nval('o_q'), unite: val('o_u'), prix: nval('o_px'), boutique_id: $('o_b').value || null, liste_id: $('o_l').value || null, lien: val('o_lien'), note: val('o_n'), fait: f, fait_le: f ? val('o_d') || today() : null };
+    const row = { nom: val('o_nom'), secret: lireSecret('o_s', a), pour: lireQui('o_q', a.pour ?? null), quantite: nval('o_q'), unite: val('o_u'), prix: nval('o_px'), boutique_id: $('o_b').value || null, liste_id: $('o_l').value || null, lien: val('o_lien'), note: val('o_n'), fait: f, fait_le: f ? val('o_d') || today() : null, panier: f && !!a.panier };
     try {
       const r = n ? await ins('org_achats', row) : await upd('org_achats', a.id, row); AC = rep(AC, r);
       if (cadeau && f && cadeau.statut === 'idee') CA = rep(CA, await upd('org_cadeaux', cadeau.id, { statut: 'achete', prix: cadeau.prix ?? row.prix }));
@@ -952,22 +997,23 @@ function renderListes(el) {
 }
 function openListe(id) {
   const l = LI.find(x => x.id === id); if (!l) return closeSheet();
-  const it = AC.filter(a => a.liste_id === id), todo = it.filter(a => !a.fait), fait = it.filter(a => a.fait);
+  const it = AC.filter(a => a.liste_id === id), enCours = it.filter(a => !a.fait || a.panier), todo = it.filter(a => !a.fait), fait = it.filter(a => a.fait && !a.panier);
   const total = it.reduce((s, a) => s + (Number(a.prix) || 0), 0);
-  const x = a => ({ src: 'org', id: a.id, nom: a.nom, q: qte(a.quantite, a.unite), g: null, info: [a.boutique_id && a.boutique_id !== l.boutique_id && magNom(a.boutique_id), a.note, a.prix != null && eur(a.prix)], raw: a });
+  const x = a => ({ src: 'org', ok: !!a.fait, id: a.id, nom: a.nom, q: qte(a.quantite, a.unite), g: null, info: [a.boutique_id && a.boutique_id !== l.boutique_id && magNom(a.boutique_id), a.note, a.prix != null && eur(a.prix)], raw: a });
   const faitL = a => `<div class="co done" data-fo="${a.id}"><button class="cbox" data-un="${a.id}" aria-label="Décocher ${esc(a.nom)}">✓</button><div class="cbody"><div>${a.quantite != null ? `<b>${esc(qte(a.quantite, a.unite))}</b> ` : ''}${esc(a.nom)}</div><small>${esc([a.fait_le && 'le ' + fmtCourt(a.fait_le), a.prix != null && eur(a.prix)].filter(Boolean).join(' · '))}</small></div><span></span><span></span></div>`;
   openSheet(nomListe(l), `${l.notes ? `<div class="note">${esc(l.notes)}</div>` : ''}
     <div class="sum">${l.echeance ? `<div class="fact"><span>Pour le</span><strong>${fmtDate(l.echeance)}</strong></div>` : ''}<div class="fact"><span>À acheter</span><strong>${todo.length}</strong></div>${total ? `<div class="fact"><span>Total</span><strong>${eur(total)}</strong></div>` : ''}</div>
     <form class="addco" id="lAdd"><input id="lTxt" placeholder="Ajouter un article" autocomplete="off" aria-label="Nouvel article"><button class="btn pri" type="submit" aria-label="Ajouter">+</button></form>
-    ${todo.length ? `<div class="colist">${todo.map(a => ligneAchat(x(a), { avecSrc: false })).join('')}</div>` : '<p class="mini">Rien à acheter dans cette liste.</p>'}
+    ${enCours.length ? `<div class="colist">${enCours.map(a => ligneAchat(x(a), { avecSrc: false })).join('')}</div><div class="foot">${btnVider(enCours.map(x))}</div>` : '<p class="mini">Rien à acheter dans cette liste.</p>'}
     ${fait.length ? `<h3 class="group">Achetés</h3><div class="colist">${fait.map(faitL).join('')}</div>` : ''}
     <div class="foot" style="margin-top:16px;justify-content:flex-start"><button class="btn" id="lDup">${I_COPY}Dupliquer</button><button class="btn" id="lArch">${l.archive ? 'Désarchiver' : 'Archiver'}</button>
       <button class="btn" id="lShare">${I_SHARE}Partager</button><button class="btn danger" id="lDel">Supprimer</button></div>`,
     { key: 'li:' + id, actions: `<button class="iconbtn" id="lEdit" aria-label="Modifier la liste">${I_EDIT}</button>` });
   const back = () => openListe(id);
   $('lAdd').onsubmit = async e => { e.preventDefault(); const t = val('lTxt'); if (!t) return; try { await ajouterAchat(t, 'org', null, { liste_id: id }); openListe(id); setTimeout(() => $('lTxt') && $('lTxt').focus(), 0); } catch (err) { fail(err); } };
-  bindAchats($('sheet'), todo.map(x), back);
-  document.querySelectorAll('[data-un]').forEach(b => b.onclick = async e => { e.stopPropagation(); try { AC = rep(AC, await upd('org_achats', b.dataset.un, { fait: false, fait_le: null })); saveCache(); openListe(id); } catch (err) { fail(err); } });
+  bindAchats($('sheet'), enCours.map(x), back); bindVider(enCours.map(x), back);
+  document.querySelectorAll('[data-un]').forEach(b => b.onclick = e => { e.stopPropagation(); const aid = b.dataset.un, patch = { fait: false, fait_le: null, panier: false };
+    AC = local(AC, aid, patch); enFile('o' + aid, () => upd('org_achats', aid, patch)); openListe(id); });
   document.querySelectorAll('[data-fo]').forEach(d => d.onclick = e => { if (e.target.closest('.cbox')) return; achatForm(AC.find(a => a.id === d.dataset.fo), back); });
   $('lEdit').onclick = () => listeForm(l);
   $('lArch').onclick = async () => { try { LI = rep(LI, await upd('org_listes', id, { archive: !l.archive })); saveCache(); openListe(id); } catch (err) { fail(err); } };
@@ -1179,12 +1225,19 @@ function renderListe(el, o) {
   const nf = E.filter(e => e.fait).length;
   el.innerHTML = quiBar() + `
     ${corps || `<div class="empty">${E.length ? 'Tout est fait 🎉' : `Onglet vide. Touche « + Ajouter » en bas pour créer un élément.`}</div>`}
-    ${E.length ? `<div class="foot" style="margin-top:16px">${nf ? `<button class="btn" id="eMf">${mf ? 'Afficher' : 'Masquer'} les faits (${nf})</button><button class="btn" id="eReset">Tout décocher</button>` : ''}<button class="btn" id="eShare">${I_SHARE}Partager</button></div>` : ''}`;
+    ${E.length ? `<div class="foot" style="margin-top:16px">${nf ? `<button class="btn" id="eMf">${mf ? 'Afficher' : 'Masquer'} les faits (${nf})</button><button class="btn" id="eReset">Tout décocher</button><button class="btn pri" id="eVide">Vider les cochés (${nf})</button>` : ''}<button class="btn" id="eShare">${I_SHARE}Partager</button></div>` : ''}`;
   bindQui(render);
-  el.querySelectorAll('[data-ek]').forEach(b => b.onclick = async e => { e.stopPropagation(); const x = EL.find(y => y.id === b.dataset.ek); try { EL = rep(EL, await upd('org_elements', x.id, { fait: !x.fait, fait_le: x.fait ? null : today() })); saveCache(); render(); } catch (err) { fail(err); } });
+  el.querySelectorAll('[data-ek]').forEach(b => b.onclick = e => {
+    e.stopPropagation(); const id = b.dataset.ek, on = bascule(b), patch = { fait: on, fait_le: on ? today() : null };
+    EL = local(EL, id, patch); enFile('e' + id, () => upd('org_elements', id, patch)); planRendu(render);
+  });
   el.querySelectorAll('[data-ed]').forEach(b => b.onclick = async e => { e.stopPropagation(); try { await del('org_elements', b.dataset.ed); EL = EL.filter(y => y.id !== b.dataset.ed); saveCache(); render(); } catch (err) { fail(err); } });
   el.querySelectorAll('[data-el]').forEach(d => d.onclick = e => { if (e.target.closest('.cbox,.cdel')) return; elementForm(o, EL.find(y => y.id === d.dataset.el)); });
   if ($('eMf')) $('eMf').onclick = () => { masquerFaits[o.id] = !mf; lss('og-mf', masquerFaits); render(); };
+  if ($('eVide')) $('eVide').onclick = () => { const ids = E.filter(e => e.fait).map(e => e.id);
+    confirmer('Vider les cochés', `Supprimer définitivement ${ids.length > 1 ? `les <b>${ids.length}</b> éléments cochés` : "l'élément coché"} de « ${esc(o.nom)} » ?`, 'Vider', async () => {
+      await suivi(async () => { const r = await sb.from('org_elements').delete().in('id', ids); if (r.error) throw r.error; });
+      EL = EL.filter(e => !ids.includes(e.id)); saveCache(); closeSheet(); }); };
   if ($('eReset')) $('eReset').onclick = async () => { const { error } = await sb.from('org_elements').update({ fait: false, fait_le: null }).eq('onglet_id', o.id); if (error) return fail(error); EL = EL.map(x => x.onglet_id === o.id ? { ...x, fait: false, fait_le: null } : x); saveCache(); render(); };
   if ($('eShare')) $('eShare').onclick = () => partagerTexte(o.nom, [...groupes, null].map(g => { const its = E.filter(e => (e.groupe || null) === g); return its.length ? `${groupes.length ? (g || 'Divers') + '\n' : ''}${its.map(e => `${e.fait ? '☑' : '☐'} ${e.titre}`).join('\n')}` : ''; }).filter(Boolean).join('\n\n'));
 }
@@ -1243,8 +1296,10 @@ function renderIdees(el) {
   bindSeg('iSeg', k => { ideeSub = k; render(); }); bindQui(render);
   el.querySelectorAll('[data-ic]').forEach(b => b.onclick = () => { ideeCat = b.dataset.ic || null; render(); });
   $('iGer').onclick = () => gererRubriques(ongletIdees(), closeSheet);
-  el.querySelectorAll('[data-ik]').forEach(b => b.onclick = async e => { e.stopPropagation(); const i = IDE.find(x => x.id === b.dataset.ik); const faite = i.statut !== 'faite';
-    try { IDE = rep(IDE, await upd('org_idees', i.id, { statut: faite ? 'faite' : 'active', faite_le: faite ? today() : null })); saveCache(); render(); } catch (err) { fail(err); } });
+  el.querySelectorAll('[data-ik]').forEach(b => b.onclick = e => {
+    e.stopPropagation(); const id = b.dataset.ik, on = bascule(b), patch = { statut: on ? 'faite' : 'active', faite_le: on ? today() : null };
+    IDE = local(IDE, id, patch); enFile('i' + id, () => upd('org_idees', id, patch)); planRendu(render);
+  });
   el.querySelectorAll('[data-ix]').forEach(b => b.onclick = e => { e.stopPropagation(); const i = IDE.find(x => x.id === b.dataset.ix);
     confirmer("Supprimer l'idée", `Supprimer « <b>${esc(i.titre)}</b> » ?`, 'Supprimer', async () => { await del('org_idees', i.id); IDE = IDE.filter(x => x.id !== i.id); saveCache(); closeSheet(); }); });
   el.querySelectorAll('[data-id]').forEach(d => d.onclick = e => { if (e.target.closest('.cbox,.cdel')) return; ideeForm(IDE.find(x => x.id === d.dataset.id)); });
@@ -1454,6 +1509,7 @@ function tempsReel() {
 }
 async function rafraichir() {
   if (document.hidden) return;
+  if (ecr || Date.now() - gesteT < 1200) { rtT = setTimeout(rafraichir, 500); return; }   // pas pendant qu'on coche
   const a = document.activeElement;
   if (a && $('sheet').contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.type !== 'checkbox') { rtT = setTimeout(rafraichir, 1500); return; }   // pas pendant une saisie
   await load();
